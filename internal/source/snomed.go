@@ -1,0 +1,426 @@
+package source
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/openfmr/openfmr-terminology/internal/archive"
+)
+
+const (
+	snomedURL = "http://snomed.info/sct"
+
+	isA         = "116680003"
+	fsn         = "900000000000003001"
+	synonym     = "900000000000013009"
+	definition  = "900000000000550004"
+	preferred   = "900000000000548007"
+	acceptable  = "900000000000549004"
+	primitive   = "900000000000074008"
+	coreModule  = "900000000000207008"
+	mapsModule  = "449080006" // depends on the core, but is part of the international edition
+	usEnglish   = "900000000000509007"
+	langRefset  = "languagesnapshot"
+	moduleTable = "moduledependencysnapshot"
+)
+
+// SNOMED reads a release in the format RF2: the Snapshot files of one complete edition.
+func SNOMED(s *archive.Set, o Options, out Out) error {
+	// A folder may be Snapshot itself, so the file names decide.
+	pick := func(start, kind string) []archive.File {
+		return find(s, func(b string) bool {
+			// Test releases start with x.
+			b = strings.TrimPrefix(b, "x")
+			return strings.HasPrefix(b, start) && strings.Contains(b, kind) && strings.HasSuffix(b, ".txt")
+		})
+	}
+	concepts := pick("sct2_concept_", "snapshot")
+	switch {
+	case len(concepts) == 0:
+		return errors.New("no file sct2_Concept_Snapshot was found; give the zip or folder of a SNOMED CT release in the format RF2")
+	case len(concepts) > 1:
+		return errors.New("it has several releases in it; give one complete edition, with the international content and the national content together")
+	}
+	names := append(pick("sct2_description_", "snapshot"), pick("sct2_textdefinition_", "snapshot")...)
+	relations, values := pick("sct2_relationship_", "snapshot"), pick("sct2_relationshipconcretevalues_", "snapshot")
+	if len(names) == 0 || len(relations) != 1 {
+		return errors.New("the files sct2_Description_Snapshot and sct2_Relationship_Snapshot are needed too")
+	}
+	var refsets, languages, modules []archive.File
+	for _, f := range pick("der2_", "snapshot") {
+		switch b := strings.ToLower(path.Base(f.Name)); {
+		case strings.Contains(b, langRefset):
+			languages = append(languages, f)
+		case strings.Contains(b, moduleTable):
+			modules = append(modules, f)
+		case strings.Contains(b, "refsetdescriptor"), strings.Contains(b, "descriptiontype"):
+		default:
+			refsets = append(refsets, f)
+		}
+	}
+	version := o.Version
+	if version == "" {
+		var err error
+		if version, err = edition(s, modules); err != nil {
+			return err
+		}
+	} else if !strings.HasPrefix(version, snomedURL+"/") || !strings.Contains(version, "/version/") {
+		return errors.New("the version must look like http://snomed.info/sct/900000000000207008/version/20260101")
+	}
+
+	// Which text is preferred is in the language reference sets, and is needed for every name.
+	if err := out.Stage("reading which names are preferred", sizes(languages)); err != nil {
+		return err
+	}
+	var sets []string
+	setAt := map[string]uint8{}
+	type use struct{ preferred, acceptable uint64 } // one bit for each language reference set
+	uses := map[uint64]use{}
+	for _, f := range languages {
+		err := lines(s, f, tab, []string{"active", "refsetId", "referencedComponentId", "acceptabilityId"}, func(r row) error {
+			if r.get("active") != "1" {
+				return nil
+			}
+			id, err := sctid(r.get("referencedComponentId"))
+			if err != nil {
+				return err
+			}
+			n, ok := setAt[r.get("refsetId")]
+			if !ok {
+				if _, err := sctid(r.get("refsetId")); err != nil {
+					return err
+				}
+				if len(sets) == 64 {
+					return errors.New("there are more than 64 language reference sets")
+				}
+				n = uint8(len(sets))
+				sets = append(sets, strings.Clone(r.get("refsetId")))
+				setAt[sets[n]] = n
+			}
+			u := uses[id]
+			switch r.get("acceptabilityId") {
+			case preferred:
+				u.preferred |= 1 << n
+			case acceptable:
+				u.acceptable |= 1 << n
+			default:
+				return errors.New("the acceptability is neither preferred nor acceptable")
+			}
+			uses[id] = u
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	bits := func(b uint64) []string {
+		var list []string
+		for i, set := range sets {
+			if b&(1<<i) != 0 {
+				list = append(list, set)
+			}
+		}
+		return list
+	}
+
+	// The display of a code is the preferred synonym in the language of the edition, so the names are
+	// read twice: first for the display, then to keep them all.
+	if err := out.Stage("choosing the display names", sizes(names)); err != nil {
+		return err
+	}
+	language := strings.ToLower(o.Language)
+	if language == "" {
+		language = "en"
+	}
+	type label struct {
+		text string
+		rank int
+	}
+	displays := map[string]label{}
+	count := make([]int, 64)
+	need := []string{"id", "active", "conceptId", "languageCode", "typeId", "term"}
+	eachName := func(fn func(id uint64, r row) error) error {
+		for _, f := range names {
+			err := lines(s, f, tab, need, func(r row) error {
+				if r.get("active") != "1" {
+					return nil
+				}
+				id, err := sctid(r.get("id"))
+				if err != nil {
+					return err
+				}
+				return fn(id, r)
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// The language reference set with the most preferred names in this language decides.
+	matches := func(code string) bool {
+		return strings.EqualFold(code, language) || strings.HasPrefix(language, strings.ToLower(code)+"-")
+	}
+	type candidate struct {
+		concept, text string
+		id            uint64
+		kind          byte
+	}
+	var candidates []candidate
+	err := eachName(func(id uint64, r row) error {
+		kind := byte(0)
+		switch r.get("typeId") {
+		case fsn:
+			kind = 'f'
+		case synonym:
+			kind = 's'
+		default:
+			return nil
+		}
+		// A national language may lack names, so English is kept for these.
+		if !matches(r.get("languageCode")) && !strings.EqualFold(r.get("languageCode"), "en") {
+			return nil
+		}
+		u := uses[id]
+		if kind == 's' && u.preferred == 0 && len(sets) > 0 {
+			return nil
+		}
+		if matches(r.get("languageCode")) {
+			for i := range sets {
+				if kind == 's' && u.preferred&(1<<i) != 0 {
+					count[i]++
+				}
+			}
+		} else {
+			kind -= 'a' - 'A' // English instead of the language asked for
+		}
+		candidates = append(candidates, candidate{strings.Clone(r.get("conceptId")), strings.Clone(r.get("term")), id, kind})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	best := -1
+	for i, set := range sets {
+		if best < 0 || count[i] > count[best] || count[i] == count[best] && set == usEnglish {
+			best = i
+		}
+	}
+	for _, c := range candidates {
+		rank := 0
+		switch in := best >= 0 && uses[c.id].preferred&(1<<best) != 0; {
+		case c.kind == 's' && in:
+			rank = 5
+		case c.kind == 's':
+			rank = 4
+		case c.kind == 'f':
+			rank = 3
+		case c.kind == 'S':
+			rank = 2
+		default:
+			rank = 1
+		}
+		if old, ok := displays[c.concept]; !ok || rank > old.rank || rank == old.rank && c.text < old.text {
+			displays[c.concept] = label{c.text, rank}
+		}
+	}
+	candidates = nil
+
+	title := o.Title
+	if title == "" {
+		title = "SNOMED CT"
+	}
+	sensitive := true
+	if _, err := out.System(System{URL: snomedURL, Version: version, Title: title, Language: language, Content: "complete", Hierarchy: "is-a", CaseSensitive: &sensitive}); err != nil {
+		return err
+	}
+	if err := out.Stage("reading the concepts", sizes(concepts)); err != nil {
+		return err
+	}
+	unnamed := 0
+	err = lines(s, concepts[0], tab, []string{"id", "active", "moduleId", "definitionStatusId"}, func(r row) error {
+		code := strings.Clone(r.get("id"))
+		if _, err := sctid(code); err != nil {
+			return err
+		}
+		if out.Has(code) {
+			return errors.New("the concept is there twice")
+		}
+		display := displays[code].text
+		if display == "" {
+			unnamed++
+		}
+		if err := out.Concept(Concept{Code: code, Display: display, Inactive: r.get("active") != "1"}); err != nil {
+			return err
+		}
+		if err := out.Property(code, Property{"moduleId", "code", strings.Clone(r.get("moduleId"))}); err != nil {
+			return err
+		}
+		sufficient := strconv.FormatBool(r.get("definitionStatusId") != primitive)
+		return out.Property(code, Property{"sufficientlyDefined", "boolean", sufficient})
+	})
+	if err != nil {
+		return err
+	}
+	if unnamed > 0 {
+		out.Note("%d concepts have no name", unnamed)
+	}
+	displays = nil
+
+	if err := out.Stage("reading the names", sizes(names)); err != nil {
+		return err
+	}
+	lost := 0
+	err = eachName(func(id uint64, r row) error {
+		if !out.Has(r.get("conceptId")) {
+			lost++
+			return nil
+		}
+		u := uses[id]
+		kind := r.get("typeId")
+		switch kind {
+		case fsn, synonym, definition:
+		default:
+			if _, err := sctid(kind); err != nil {
+				return err
+			}
+		}
+		return out.Name(strings.Clone(r.get("conceptId")), Name{strings.Clone(r.get("languageCode")), strings.Clone(kind), strings.Clone(r.get("term")), bits(u.preferred), bits(u.acceptable)})
+	})
+	if err != nil {
+		return err
+	}
+	if lost > 0 {
+		out.Note("%d names belong to concepts that are not in the release, and were left out", lost)
+	}
+	uses = nil
+
+	if err := out.Stage("reading the relationships", sizes(relations, values)); err != nil {
+		return err
+	}
+	outside := errors.New("a relationship leads to a concept that is not in the release; this looks like a national extension without the international edition, so load the complete edition")
+	err = lines(s, relations[0], tab, []string{"active", "sourceId", "destinationId", "relationshipGroup", "typeId"}, func(r row) error {
+		if r.get("active") != "1" {
+			return nil
+		}
+		from, to, kind := strings.Clone(r.get("sourceId")), strings.Clone(r.get("destinationId")), strings.Clone(r.get("typeId"))
+		if !out.Has(from) || !out.Has(to) || !out.Has(kind) {
+			return outside
+		}
+		if kind == isA {
+			return out.Parent(from, to)
+		}
+		group, err := strconv.ParseUint(r.get("relationshipGroup"), 10, 31)
+		if err != nil {
+			return errors.New("the group is not a number")
+		}
+		return out.Relation(Relation{Source: from, Type: kind, Target: to, Group: int(group)})
+	})
+	if err != nil {
+		return err
+	}
+	for _, f := range values {
+		err := lines(s, f, tab, []string{"active", "sourceId", "value", "relationshipGroup", "typeId"}, func(r row) error {
+			if r.get("active") != "1" {
+				return nil
+			}
+			from, kind := strings.Clone(r.get("sourceId")), strings.Clone(r.get("typeId"))
+			if !out.Has(from) || !out.Has(kind) {
+				return outside
+			}
+			group, err := strconv.ParseUint(r.get("relationshipGroup"), 10, 31)
+			if err != nil {
+				return errors.New("the group is not a number")
+			}
+			if r.get("value") == "" {
+				return errors.New("the value is empty")
+			}
+			return out.Relation(Relation{Source: from, Type: kind, Value: strings.Clone(r.get("value")), Group: int(group)})
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := out.Stage("reading the reference sets", sizes(refsets)); err != nil {
+		return err
+	}
+	strange := 0
+	for _, f := range refsets {
+		err := lines(s, f, tab, []string{"active", "refsetId", "referencedComponentId"}, func(r row) error {
+			if r.get("active") != "1" {
+				return nil
+			}
+			// Members can also be names or relationships. These are not codes.
+			if !out.Has(r.get("referencedComponentId")) {
+				return nil
+			}
+			if !out.Has(r.get("refsetId")) {
+				strange++
+				return nil
+			}
+			return out.Member(strings.Clone(r.get("refsetId")), strings.Clone(r.get("referencedComponentId")))
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if strange > 0 {
+		out.Note("%d members belong to reference sets that are not in the release, and were left out", strange)
+	}
+	return nil
+}
+
+// edition works out which edition this is: the module that no other module depends on.
+func edition(s *archive.Set, files []archive.File) (string, error) {
+	ask := errors.New("the files don't say which edition this is; name it with -version, such as http://snomed.info/sct/900000000000207008/version/20260101")
+	if len(files) == 0 {
+		return "", ask
+	}
+	dates, needed := map[string]string{}, map[string]bool{}
+	for _, f := range files {
+		err := lines(s, f, tab, []string{"active", "moduleId", "referencedComponentId", "sourceEffectiveTime"}, func(r row) error {
+			if r.get("active") != "1" {
+				return nil
+			}
+			module, date := strings.Clone(r.get("moduleId")), strings.Clone(r.get("sourceEffectiveTime"))
+			if _, err := sctid(module); err != nil {
+				return err
+			}
+			if _, err := strconv.ParseUint(date, 10, 32); err != nil || len(date) != 8 {
+				return errors.New("the date is not valid")
+			}
+			dates[module] = max(dates[module], date)
+			if module != mapsModule {
+				needed[strings.Clone(r.get("referencedComponentId"))] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	var top []string
+	for module := range dates {
+		if module != mapsModule && !needed[module] {
+			top = append(top, module)
+		}
+	}
+	slices.Sort(top)
+	if len(top) != 1 {
+		return "", fmt.Errorf("%w (possible editions: %s)", ask, strings.Join(top[:min(len(top), 20)], ", "))
+	}
+	return snomedURL + "/" + top[0] + "/version/" + dates[top[0]], nil
+}
+
+func sctid(s string) (uint64, error) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || len(s) < 6 || len(s) > 18 || s[0] == '0' {
+		return 0, errors.New("a SNOMED CT identifier is not valid")
+	}
+	return n, nil
+}

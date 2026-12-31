@@ -1,0 +1,8 @@
+/bin/
+/openfmr-terminology
+*.test
+*.out
+.env
+.DS_Store
+# Code systems belong to their publishers and never go into this repo
+/data/

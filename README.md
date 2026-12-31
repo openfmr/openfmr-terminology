@@ -1,0 +1,52 @@
+# OpenFMR Terminology
+
+A terminology server for FHIR R4, in one Go program with PostgreSQL. It is meant to hold complete code systems, such as SNOMED CT, LOINC and ICD, and to answer questions about them.
+
+**It is at its start.** Today it loads code systems. It does not answer FHIR requests yet, and has no web address. See [what is next](docs/plan.md).
+
+It contains no code system. You get the files from their publishers, and **you must check that their terms allow your use**.
+
+## Try it with made-up codes
+
+You need Go and PostgreSQL 16 or newer. This makes two releases with 50,000 made-up concepts, and loads them:
+
+```sh
+export OPENFMR_TERMINOLOGY_DATABASE_URL='postgres://postgres:...@127.0.0.1:5432/terminology'
+go build -o bin/ ./cmd/...
+bin/sample data/sample
+bin/openfmr-terminology migrate
+bin/openfmr-terminology load snomed -rights-confirmed-by "Your name" data/sample/snomed-20260101
+bin/openfmr-terminology load snomed -rights-confirmed-by "Your name" data/sample/snomed-20260701
+bin/openfmr-terminology list
+bin/openfmr-terminology show http://snomed.info/sct 49999999102
+```
+
+While a load runs, `loads` in another terminal shows how far it is, and `stop` with its number stops it.
+
+## Load a release
+
+| Format | What to give | Also needed |
+|---|---|---|
+| `snomed` | The zip or folder of a complete edition in the format RF2 | |
+| `loinc` | The zip or folder of a release, or only `Loinc.csv` | `-version` |
+| `icd11` | The zip or file `SimpleTabulation-ICD-11-MMS-en` | |
+| `icd10` | One XML file in the format ClaML | `-url` |
+| `csv` | One table | `-url`, `-version`, `-code` |
+| `fhir` | A FHIR package (`.tgz`), or a folder with JSON files | |
+
+`openfmr-terminology load FORMAT -h` lists all options.
+
+- **`-rights-confirmed-by` is always needed.** With your name you confirm that you may use the files. The name and time are saved.
+- **All or nothing.** A load can be used only when all of it is there. If it fails, is stopped or crashes, nothing changes, and the versions that were there still work.
+- **Versions stay side by side** until you `remove` the load that brought them.
+- **SNOMED CT needs the complete edition.** A national extension without the international content is refused.
+- **A table is not taken to be complete** unless you say so with `-complete`.
+- Codes in a circle, each above the other, count as equivalent. The load lists them.
+
+What was tested: ICD-11 with WHO's complete English file for 2026-01. The other formats **only with made-up files** in the layout that we know from their publishers, so please report a real release that is refused.
+
+## Work on it
+
+`scripts/test.sh` runs all tests on PostgreSQL 16 and 18, with Docker. Read [AGENTS.md](AGENTS.md) first.
+
+Licence: [Apache 2.0](LICENSE)

@@ -1,0 +1,36 @@
+# Working on this repo
+
+A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR engine](https://github.com/openfmr/openfmr) and any other FHIR server ask it about codes.
+
+## Rules
+
+1. **Never a wrong "no".** Say that a code is wrong only if that version is complete and the question was fully understood. Otherwise say that it is not known.
+2. **Never touch the engine's code or database.** It asks over HTTP, like everyone else.
+3. **No country in the code.** National content comes from the files that are loaded.
+4. **No real codes in this repo**, only made-up ones, except the few that a format itself needs. Publishers own their code systems.
+5. **No codes, search texts, web addresses with them, or tokens in logs and error messages.** They can say something about a patient.
+6. **A loaded version never changes.** A new release is a new version.
+7. **Make no speed claim without a measurement that others can repeat.**
+8. A new dependency needs a reason in the commit.
+9. **Ask the maintainer** before you push, publish or deploy.
+
+## Where things are
+
+| Folder | What it does |
+|---|---|
+| `cmd/openfmr-terminology` | The commands |
+| `cmd/sample`, `internal/sample` | Makes up releases to test with |
+| `internal/archive` | Opens zip, tgz and folders, with limits |
+| `internal/source` | Reads each publisher's format |
+| `internal/graph` | Works out what is under what |
+| `internal/load` | Saves a release, all or nothing. Finds loads that crashed |
+| `internal/store` | Reads what is loaded |
+| `internal/database` | The tables. Never edit a migration that has been released |
+
+Ports: 8170 for development, 8171 to 8175 for tests.
+
+## Before you call a task done
+
+- [ ] `scripts/test.sh` passes, with tests for the new behaviour.
+- [ ] Anything that is calculated ahead is checked against a slow and simple calculation.
+- [ ] README and guides say only what works, and you ran their commands.
