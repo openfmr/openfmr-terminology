@@ -17,7 +17,36 @@ The FHIR address is then `http://127.0.0.1:8170/fhir`, and only this computer ca
 - The server speaks HTTP. For HTTPS, put a proxy in front of it.
 - **The proxy must not log addresses.** Codes are in the address when a program asks with `GET`, and a code can say something about a patient. This server never logs them. Programs that can should ask with `POST`.
 - `/healthz` says that the program runs, and `/readyz` that its database answers.
-- The server can only read the database. Load and remove with the commands, also while it runs.
+- The server can only read the database. Load and remove with the commands or the [admin page](#admin-page), also while it runs.
+
+## Admin page
+
+A page in the browser to load releases, see how far a load is, choose the version that answers, search, and remove. It is a separate program, because the FHIR server can't change anything.
+
+To try it, only on your own computer:
+
+```sh skip
+openfmr-terminology admin -test-login
+```
+
+For real use, people log in at **your login server**. Any server that follows OpenID Connect works, such as Keycloak, Entra ID, Okta or Auth0. Register the page there as a web application, with the address `https://terminology-admin.example.org/login/done` for the way back. Then:
+
+```sh skip
+export OPENFMR_TERMINOLOGY_ADMIN_URL='https://terminology-admin.example.org'
+export OPENFMR_TERMINOLOGY_ADMIN_ISSUER='https://login.example.org'
+export OPENFMR_TERMINOLOGY_ADMIN_CLIENT_ID='terminology-admin'
+export OPENFMR_TERMINOLOGY_ADMIN_CLIENT_SECRET='...'
+export OPENFMR_TERMINOLOGY_ADMIN_USERS='chief@example.org,someone@example.org'
+openfmr-terminology admin
+```
+
+- **Only the people in `…_USERS` may enter**, and they may do everything. Name them by their email address, which the login server must have verified, or by their `sub`.
+- It listens on `127.0.0.1:8180`; `-listen` changes that. It speaks HTTP, so put a proxy with HTTPS in front of it. The proxy must pass on the `Host` name, and allow large and slow uploads: a complete SNOMED CT edition has about 1 GB, and the limit is 8 GB.
+- A file waits in the folder for temporary files until it is loaded. If that is too small, choose another one with `-upload-dir`. If the program crashes, folders named `openfmr-terminology-…` can stay there. Delete them.
+- One file is loaded at a time. If you stop the program, a load that it runs is undone.
+- Who confirmed the rights for a file is saved with the load. The log says who loaded, chose, stopped and removed something.
+- After 8 hours, or when the program restarts, everyone logs in again. Someone whom you take off the list stays in until the program restarts, and it must restart to read the list.
+- Loading a table with a second file for its hierarchy, or only some lines of it, works only with the command.
 
 ## Connect the OpenFMR engine
 

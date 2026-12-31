@@ -117,8 +117,9 @@ func TestLookup(t *testing.T) {
 }
 
 func TestSearch(t *testing.T) {
-	old := answer.Common
-	defer func() { answer.Common = old }()
+	old, part := answer.Common, answer.Part
+	defer func() { answer.Common, answer.Part = old, part }()
+	answer.Part = 100                            // there are only a few names here
 	for _, answer.Common = range []int{old, 1} { // the way for rare words, and the way for common ones
 		t.Run(fmt.Sprint(answer.Common), searchWords)
 	}
@@ -168,6 +169,10 @@ func searchWords(t *testing.T) {
 	}
 	w.want("422 incomplete", "ValueSet/$expand", "url", "http://example.org/mms", "filter", "fev")
 
+	// Inactive codes come last, also if their names are short.
+	if _, err := w.db.Exec(t.Context(), "UPDATE concept c SET inactive = true FROM version v WHERE v.id = c.version_id AND v.url = $1 AND c.id % 3 = 0", sct); err != nil {
+		t.Fatal(err)
+	}
 	// Random letters: the same codes as when every name is compared, one by one.
 	rows, err := w.db.Query(t.Context(), `SELECT code, display FROM concept c JOIN version v ON v.id = c.version_id WHERE v.url = $1
 		UNION ALL SELECT code, value FROM concept c JOIN version v ON v.id = c.version_id JOIN name n ON n.load_id = c.load_id AND n.concept = c.id WHERE v.url = $1`, sct)
@@ -199,6 +204,14 @@ func searchWords(t *testing.T) {
 		}
 		_, o := w.get("ValueSet/$expand", "url", sct+"?fhir_vs", "filter", strings.Join(typed, " "), "count", "1000")
 		got := codes(o)
+		// A short page is the start of the whole list, or a later part of it.
+		for range 3 {
+			count, offset := 1+r.IntN(8), r.IntN(4)
+			_, o := w.get("ValueSet/$expand", "url", sct+"?fhir_vs", "filter", strings.Join(typed, " "), "count", fmt.Sprint(count), "offset", fmt.Sprint(offset))
+			if page, whole := codes(o), got[min(offset, len(got)):min(offset+count, len(got))]; !slices.Equal(page, whole) {
+				t.Errorf("%q, %d after %d: %q, not %q", typed, count, offset, page, whole)
+			}
+		}
 		slices.Sort(got)
 		if !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 			t.Errorf("%q: %d codes, not %d", typed, len(got), len(want))

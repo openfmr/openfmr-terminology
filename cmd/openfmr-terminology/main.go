@@ -37,6 +37,7 @@ const usage = `Usage: openfmr-terminology COMMAND
   remove LOAD                 remove everything that a load brought
   default URL [VERSION]       choose the version that answers when none is named
   serve                       answer FHIR requests
+  admin                       show the admin page, to do all this in a browser
 
 OPENFMR_TERMINOLOGY_DATABASE_URL has the address of the database.
 OPENFMR_TERMINOLOGY_READ_TOKEN has the token that serve asks for, if it is set.
@@ -68,6 +69,8 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 		return loadCommand(ctx, args, out, progress)
 	case name == "serve":
 		return serve(ctx, args, out, progress)
+	case name == "admin":
+		return adminCommand(ctx, args, out, progress)
 	case name == "default":
 		return setDefault(ctx, args, out)
 	case !known:

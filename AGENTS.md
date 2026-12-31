@@ -19,6 +19,7 @@ A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR en
 | Folder | What it does |
 |---|---|
 | `cmd/openfmr-terminology` | The commands |
+| `cmd/measure` | Measures speed, memory and disk with made-up codes |
 | `cmd/sample`, `internal/sample` | Makes up releases to test with |
 | `internal/archive` | Opens zip, tgz and folders, with limits |
 | `internal/source` | Reads each publisher's format |
@@ -29,10 +30,11 @@ A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR en
 | `internal/store` | Lists what is loaded, for the commands |
 | `internal/answer` | Works out answers. The only place that may say "no" |
 | `internal/server` | Turns FHIR requests into questions, and results into answers |
+| `internal/admin` | The admin page: plain HTML without scripts, login, uploads |
 | `internal/enginetest` | Tests with the real engine as the one that asks |
 | `internal/database` | The tables. Never edit a migration that has been released |
 
-Ports: 8170 for development, 8171 to 8175 for tests.
+Ports: 8170 for development, 8180 for the admin page, 8171 to 8175 for tests.
 
 ## Before you call a task done
 

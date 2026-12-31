@@ -1,0 +1,122 @@
+{{define "top"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .Refresh}}<meta http-equiv="refresh" content="3">
+{{end}}<title>{{.Title}} · OpenFMR Terminology</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="name" href="/">OpenFMR <b>Terminology</b></a>
+{{if .Who}}<nav><a href="/">Code systems</a><a href="/load">Load</a><a href="/search">Search</a></nav>
+<form method="post" action="/logout"><span>{{.Who}}</span> <button class="quiet">Log out</button></form>{{end}}
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{end}}
+
+{{define "end"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "problem"}}{{template "top" .}}<p class="problem" role="alert">{{.Body}}</p>
+<p><a href="/">Back to the start</a></p>
+{{template "end" .}}{{end}}
+
+{{define "login"}}{{template "top" .}}{{if .Body.Test}}<p>This is the test login. It lets everyone on this computer in, and works only here.</p>
+<form method="post" action="/login/test"><button>Log in for testing</button></form>
+{{else}}<p>You log in with your organisation's account.</p>
+<p><a class="button" href="/login/start">Log in</a></p>
+{{end}}{{template "end" .}}{{end}}
+
+{{define "home"}}{{template "top" .}}{{with .Body}}{{if .Said}}<p class="problem" role="alert">{{.Said}}</p>
+{{end}}{{with .Failed}}<p class="problem" role="alert">Load {{.ID}} of {{.File}} failed: {{.Error}}. Nothing was changed.</p>
+{{end}}{{if .Starting}}<p class="note" role="status">A file is arriving.</p>
+{{end}}{{range .Running}}<section class="note">
+<h2>Load {{.ID}} is running</h2>
+<p>{{.File}}: {{if .Stage}}{{.Stage}}{{else}}starting{{end}}{{if .Total}}, {{part .Done .Total}}%{{end}}</p>
+<progress max="100"{{if .Total}} value="{{part .Done .Total}}"{{end}} aria-label="How far load {{.ID}} is"></progress>
+<form method="post" action="/stop/{{.ID}}"><button class="quiet">Stop</button></form>
+</section>
+{{end}}{{range .Systems}}<section>
+<h2>{{if .Title}}{{.Title}}{{else}}{{.URL}}{{end}}</h2>
+<p class="address">{{.URL}}</p>
+<div class="wide"><table>
+<thead><tr><th>Version</th><th class="number">Codes</th><th>Content</th><th>Load</th><th></th></tr></thead>
+<tbody>{{range .Versions}}<tr><td class="address">{{if .Version.Version}}{{.Version.Version}}{{else}}not named{{end}}{{if .Chosen}} <b class="chosen">answers</b>{{end}}{{range .Unsure}}<br><small>{{.}}</small>{{end}}{{if .Notice}}<br><small>{{.Notice}}</small>{{end}}</td><td class="number">{{.Concepts}}</td><td>{{.Content}}</td><td>{{.LoadID}}</td><td><a href="/remove/{{.LoadID}}">Remove</a></td></tr>
+{{end}}</tbody></table></div>
+{{$chosen := .Chosen}}<form class="line" method="post" action="/default">
+<input type="hidden" name="url" value="{{.URL}}">
+<label>Answers when a question names no version
+<select name="version"><option value="">No choice</option>
+{{range .Editions}}<option value="{{.}}"{{if eq . $chosen}} selected{{end}}>Newest of {{.}}</option>
+{{end}}{{range .Versions}}{{if .Version.Version}}<option{{if eq .Version.Version $chosen}} selected{{end}}>{{.Version.Version}}</option>
+{{end}}{{end}}</select></label>
+<button class="quiet">Save</button>
+</form>
+</section>
+{{else}}<p>Nothing is loaded yet.</p>
+<p><a class="button" href="/load">Load a release</a></p>
+{{end}}{{if .Ended}}<section>
+<h2>Loads</h2>
+<div class="wide"><table>
+<thead><tr><th>Load</th><th>File</th><th>Started</th><th>Rights confirmed by</th><th>How it ended</th></tr></thead>
+<tbody>{{range .Ended}}<tr><td>{{.ID}}</td><td class="address">{{.File}}<br><small>{{.Format}}</small></td><td>{{time .Started}}</td><td class="address">{{.ConfirmedBy}}</td><td>{{.State}}{{if .Error}}: {{.Error}}{{end}}{{if .Notes}}<details><summary>Notes: {{len .Notes}}</summary><ul>{{range .Notes}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</td></tr>
+{{end}}</tbody></table></div>
+</section>
+{{end}}{{if .Maps}}<section>
+<h2>Maps</h2>
+<div class="wide"><table>
+<thead><tr><th>Map</th><th>From</th><th>To</th><th class="number">Matches</th><th>Load</th></tr></thead>
+<tbody>{{range .Maps}}<tr><td class="address">{{.URL}}{{if .Version}}<br><small>{{.Version}}</small>{{end}}{{if .Refused}}<br><small>Can't be used: {{.Refused}}</small>{{end}}</td><td class="address">{{.From}}</td><td class="address">{{.To}}</td><td class="number">{{.Matches}}</td><td>{{.LoadID}}</td></tr>
+{{end}}</tbody></table></div>
+</section>
+{{end}}{{end}}{{template "end" .}}{{end}}
+
+{{define "choose"}}{{template "top" .}}<p>Which kind of release do you have?</p>
+<ul class="choices">{{range formats}}<li><a href="/load/{{.Name}}"><b>{{.Title}}</b><br>{{.Give}}</a></li>
+{{end}}</ul>
+{{template "end" .}}{{end}}
+
+{{define "load"}}{{template "top" .}}{{$who := .Who}}{{with .Body}}<p>{{.Give}}.</p>
+<form class="fields" method="post" action="/load/{{.Name}}" enctype="multipart/form-data">
+{{range .Fields}}{{if eq .Name "complete"}}<label class="check"><input type="checkbox" name="{{.Name}}" value="yes"> <span>{{.Label}} <small>{{.Help}}</small></span></label>
+{{else}}<label><span>{{.Label}}{{if not .Need}} <small>(can be empty)</small>{{end}}</span>
+{{if .Help}}<small>{{.Help}}</small>
+{{end}}{{if eq .Name "maps"}}<textarea name="{{.Name}}" rows="3" maxlength="4000"></textarea>{{else}}<input name="{{.Name}}" maxlength="1000" autocomplete="off"{{if .Need}} required{{end}}>{{end}}</label>
+{{end}}{{end}}<label class="check"><input type="checkbox" name="rights" value="yes" required> <span>I have read the terms of the publisher, and I may use this file here. This is saved with my name, {{$who}}.</span></label>
+<label>File
+<input type="file" name="file" accept="{{.Accept}}" required></label>
+<button>Load</button>
+<p><small>Leave this page open until the file has arrived. A large one can take some minutes. After that, the load goes on by itself. What is loaded now keeps working.</small></p>
+</form>
+{{end}}{{template "end" .}}{{end}}
+
+{{define "remove"}}{{template "top" .}}{{with .Body}}{{if .Versions}}<p>These versions will be gone:</p>
+<ul>{{range .Versions}}<li class="address">{{.URL}} {{.Version.Version}}: {{.Concepts}} codes{{if .Chosen}}. <b>It answers when a question names no version.</b>{{end}}</li>
+{{end}}</ul>
+{{else}}<p>This load brought no code system, but it can have value sets or maps.</p>
+{{end}}<p>Value sets and maps of this load will be gone too. Questions about them then get no answer. To undo this, you must load the file again.</p>
+<form method="post" action="/remove/{{.ID}}"><button class="danger">Remove load {{.ID}}</button> <a href="/">Keep it</a></form>
+{{end}}{{template "end" .}}{{end}}
+
+{{define "search"}}{{template "top" .}}{{with .Body}}{{if .Systems}}{{$chosen := .Chosen}}<form class="fields" method="post" action="/search">
+<label>Code system
+<select name="version">{{range .Systems}}{{range .Versions}}{{$id := print .ID}}<option value="{{.ID}}"{{if eq $id $chosen}} selected{{end}}>{{if .Title}}{{.Title}}{{else}}{{.URL}}{{end}} {{.Version.Version}}</option>
+{{end}}{{end}}</select></label>
+<label>The start of a few words, or a code
+<input type="search" name="text" value="{{.Text}}" maxlength="200" autocomplete="off" required></label>
+<button>Search</button>
+</form>
+{{if .Problem}}<p class="problem" role="alert">This can't be answered: {{.Problem}}.</p>
+{{end}}{{with .Found}}{{if .Codes}}<p role="status">{{if lt .Total 0}}There are many matches.{{else}}{{.Total}} found.{{end}}{{if or (lt .Total 0) (gt .Total (len .Codes))}} These are the first {{len .Codes}}.{{end}}</p>
+<div class="wide"><table>
+<thead><tr><th>Code</th><th>Name</th><th>Other names</th></tr></thead>
+<tbody>{{range .Codes}}<tr><td class="address">{{.Code}}</td><td>{{.Display}}{{if .Inactive}} <small>(inactive)</small>{{end}}{{if .Abstract}} <small>(only groups others)</small>{{end}}</td><td>{{range .Names}}{{.Text}}{{if .Language}} <small>{{.Language}}</small>{{end}}<br>{{end}}</td></tr>
+{{end}}</tbody></table></div>
+{{else}}<p role="status">Nothing found.</p>
+{{end}}{{end}}{{else}}<p>Nothing is loaded yet.</p>
+{{end}}{{end}}{{template "end" .}}{{end}}
