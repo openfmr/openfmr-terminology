@@ -60,14 +60,17 @@ func (s *Server) Handler() http.Handler {
 		"/fhir/CodeSystem/$subsumes":      subsumes,
 		"/fhir/ValueSet/$validate-code":   validateInSet,
 		"/fhir/ValueSet/$expand":          expand,
+		"/fhir/ConceptMap/$translate":     translate,
 	} {
 		mux.Handle("GET "+path, s.answer(h))
 		mux.Handle("POST "+path, s.answer(h))
 	}
 	mux.Handle("GET /fhir/CodeSystem", s.answer(searchCodeSystems))
-	mux.Handle("GET /fhir/ValueSet", s.answer(searchValueSets))
+	mux.Handle("GET /fhir/ValueSet", s.answer(search("ValueSet")))
+	mux.Handle("GET /fhir/ConceptMap", s.answer(search("ConceptMap")))
 	mux.Handle("GET /fhir/CodeSystem/{id}", s.answer(readCodeSystem))
-	mux.Handle("GET /fhir/ValueSet/{id}", s.answer(readValueSet))
+	mux.Handle("GET /fhir/ValueSet/{id}", s.answer(readOne("ValueSet")))
+	mux.Handle("GET /fhir/ConceptMap/{id}", s.answer(readOne("ConceptMap")))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, &answer.Problem{Status: 404, Code: "not-supported", Text: "this server does not answer this address or method; see /fhir/metadata"})
 	})

@@ -80,6 +80,15 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 		}
 		seen[key] = true
 		if head.ResourceType != "CodeSystem" {
+			if head.ResourceType == "ConceptMap" {
+				var c conceptMap
+				if err := json.Unmarshal(b, &c); err != nil {
+					return wrap(errors.New("it is not a valid ConceptMap"))
+				}
+				if err := c.write(out); err != nil {
+					return wrap(err)
+				}
+			}
 			return out.Resource(Resource{head.ResourceType, head.URL, head.Version, b})
 		}
 		var c codeSystem

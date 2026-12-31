@@ -244,6 +244,7 @@ func TestDamagedFilesChangeNothing(t *testing.T) {
 		"broken XML":            {"icd10", edit(small(t), "madeup.xml", cut), "madeup.xml", source.Options{URL: "http://example.org/icd"}},
 		"broken JSON":           {"fhir", edit(small(t), "CodeSystem-colours", cut), "JSON", source.Options{}},
 		"a circle in a package that names a missing code": {"fhir", edit(small(t), "CodeSystem-colours", replace(`{"code": "wavelength", "valueInteger": 700}`, `{"code": "parent", "valueCode": "gone"}`)), "not there", source.Options{}},
+		"a code system for a map that is not there":       {"snomed", rf2(), "no simple map", source.Options{MapSystems: map[string]string{"1": "http://example.org/x"}}},
 		"no LOINC version": {"loinc", small(t), "-version", source.Options{}},
 	} {
 		dir := x.dir

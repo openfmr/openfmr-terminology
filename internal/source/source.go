@@ -85,6 +85,9 @@ type Out interface {
 	Relation(Relation) error
 	Member(refset, code string) error
 	Resource(Resource) error
+	// Map starts a map and returns its number, for Mapping.
+	Map(Map) (int, error)
+	Mapping(Mapping) error
 	// Note adds a line to the report of the load.
 	Note(format string, args ...any)
 }
@@ -93,6 +96,8 @@ type Out interface {
 type Options struct {
 	URL, Version, Title, Language string
 	CSV                           CSV
+	// MapSystems says which code system a simple map of SNOMED CT is for, by its reference set.
+	MapSystems map[string]string
 }
 
 // Formats has a reader for each format.
@@ -148,6 +153,9 @@ func (r row) get(name string) string {
 	}
 	return ""
 }
+
+func (r row) has(name string) bool { _, ok := r.at[name]; return ok }
+func (r row) width() int           { return len(r.cols) }
 
 // lines calls fn for each line after the first, which must have the names in need.
 func lines(s *archive.Set, f archive.File, how style, need []string, fn func(row) error) error {

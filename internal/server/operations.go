@@ -482,43 +482,48 @@ func readCodeSystem(t *answer.Tx, p params) (any, error) {
 	return nil, &answer.Problem{Status: 404, Code: "not-found", Text: "there is no such code system"}
 }
 
-func valueSet(v answer.ValueSet) object {
+func body(r answer.Resource) object {
 	o := object{}
-	for name, raw := range v.Body {
+	for name, raw := range r.Body {
 		o[name] = json.RawMessage(raw)
 	}
 	delete(o, "id")
-	if v.ID != "" {
-		o["id"] = v.ID
+	if r.ID != "" {
+		o["id"] = r.ID
 	}
 	return o
 }
 
-func searchValueSets(t *answer.Tx, p params) (any, error) {
-	q, err := p.query()
-	if err != nil {
-		return nil, err
+// search finds value sets or maps.
+func search(kind string) handler {
+	return func(t *answer.Tx, p params) (any, error) {
+		q, err := p.query()
+		if err != nil {
+			return nil, err
+		}
+		list, more, err := t.Resources(kind, q.id, q.url, q.version, q.offset, q.count)
+		if err != nil {
+			return nil, err
+		}
+		var found []object
+		for _, r := range list {
+			found = append(found, body(r))
+		}
+		return p.bundle(kind, q, found, more), nil
 	}
-	list, more, err := t.ValueSets(q.id, q.url, q.version, q.offset, q.count)
-	if err != nil {
-		return nil, err
-	}
-	var found []object
-	for _, v := range list {
-		found = append(found, valueSet(v))
-	}
-	return p.bundle("ValueSet", q, found, more), nil
 }
 
-func readValueSet(t *answer.Tx, p params) (any, error) {
-	list, _, err := t.ValueSets(p.id, "", "", 0, 1)
-	if err != nil {
-		return nil, err
+func readOne(kind string) handler {
+	return func(t *answer.Tx, p params) (any, error) {
+		list, _, err := t.Resources(kind, p.id, "", "", 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, &answer.Problem{Status: 404, Code: "not-found", Text: "there is no such " + kind}
+		}
+		return body(list[0]), nil
 	}
-	if len(list) == 0 {
-		return nil, &answer.Problem{Status: 404, Code: "not-found", Text: "there is no such value set"}
-	}
-	return valueSet(list[0]), nil
 }
 
 const guide = "https://github.com/openfmr/openfmr-terminology/blob/main/docs/guide.md"
@@ -538,7 +543,7 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, object{"resourceType": "TerminologyCapabilities", "status": "active", "date": date, "kind": "instance",
 			"software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
 			"expansion":    object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}}},
-			"validateCode": object{"translations": true}})
+			"validateCode": object{"translations": true}, "translation": object{"needsMap": false}})
 		return
 	}
 	operation := func(typ, name string) object {
@@ -553,5 +558,6 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 		"rest": []object{{"mode": "server", "resource": []object{
 			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "lookup"), operation("CodeSystem", "subsumes")),
 			resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),
+			resource("ConceptMap", operation("ConceptMap", "translate")),
 		}}}})
 }

@@ -4,11 +4,13 @@ package load
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/maphash"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +50,8 @@ var tables = []struct {
 	{"above", []string{"load_id", "ancestor", "concept"}, []string{"UNIQUE (ancestor, concept)", "UNIQUE (concept, ancestor)"}},
 	{"resource", []string{"load_id", "type", "url", "version", "body"}, []string{"(type, md5(url))"}},
 	{"search", []string{"load_id", "concept", "length", "words"}, []string{"USING gin (words)", "(concept)"}},
+	{"concept_map", []string{"load_id", "id", "url", "version", "source_set", "target_set", "refused", "groups"}, []string{"UNIQUE (id)", "(md5(url))"}},
+	{"mapping", []string{"load_id", "map", "grp", "code", "target", "display", "equivalence", "comment", "depends", "products"}, []string{"(lower(code), map)", "(lower(target), map)"}},
 }
 
 const (
@@ -60,6 +64,8 @@ const (
 	tableAbove
 	tableResource
 	tableSearch
+	tableMap
+	tableMapping
 	tableCount
 )
 
@@ -117,6 +123,7 @@ type loader struct {
 	edges    []graph.Edge
 	members  map[[2]int32]struct{}
 	notes    []string
+	maps     int
 
 	batches [tableCount][][]any
 	queues  [tableCount]chan [][]any
@@ -345,14 +352,16 @@ func (l *loader) index() error {
 	g, ctx := errgroup.WithContext(l.ctx)
 	g.SetLimit(4)
 	for _, t := range tables {
-		for _, x := range t.indexes {
+		for i, x := range t.indexes {
 			g.Go(func() error {
 				defer l.done.Add(1)
 				unique, isUnique := "", len(x) > 6 && x[:6] == "UNIQUE"
 				if isUnique {
 					unique, x = "UNIQUE", x[6:]
 				}
-				_, err := l.db.Exec(ctx, fmt.Sprintf("CREATE %s INDEX ON %s %s", unique, partition(t.name, l.id), x))
+				// With names, because PostgreSQL can choose the same one for two that it makes at once.
+				table := partition(t.name, l.id)
+				_, err := l.db.Exec(ctx, fmt.Sprintf("CREATE %s INDEX %s_%d ON %s %s", unique, table, i, table, x))
 				return err
 			})
 		}
@@ -384,8 +393,8 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, searchable)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true)`,
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, searchable, mapped)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true, true)`,
 				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...))
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
@@ -688,6 +697,48 @@ func (l *loader) Resource(r source.Resource) error {
 		return errText
 	}
 	return l.put(tableResource, l.id, r.Type, r.URL, r.Version, string(r.JSON))
+}
+
+// Map saves a map.
+func (l *loader) Map(m source.Map) (int, error) {
+	groups, err := json.Marshal(append([]source.MapGroup{}, m.Groups...))
+	if err != nil {
+		return 0, err
+	}
+	for _, s := range []string{m.URL, m.Version, m.SourceSet, m.TargetSet, string(groups)} {
+		if !utf8.ValidString(s) || strings.Contains(s, "\x00") || strings.Contains(s, `\u0000`) {
+			return 0, errText
+		}
+	}
+	id := l.maps
+	l.maps++
+	return id, l.put(tableMap, l.id, int32(id), m.URL, m.Version, m.SourceSet, m.TargetSet, m.Refused, groups)
+}
+
+// Mapping saves one match. Its codes can be from code systems that are not loaded.
+func (l *loader) Mapping(m source.Mapping) error {
+	for _, c := range []string{m.Code, m.Target} {
+		if c == "" {
+			continue
+		}
+		if err := source.CheckCode(c); err != nil {
+			return err
+		}
+	}
+	if !source.CheckText(m.Display) || !source.CheckText(m.Comment) {
+		return errText
+	}
+	var products []byte
+	if len(m.Products) > 0 {
+		var err error
+		if products, err = json.Marshal(m.Products); err != nil {
+			return err
+		}
+		if strings.Contains(string(products), `\u0000`) {
+			return errText
+		}
+	}
+	return l.put(tableMapping, l.id, int32(m.Map), int32(m.Group), m.Code, m.Target, m.Display, m.Equivalence, m.Comment, m.Depends, products)
 }
 
 // put hands a line to the writer of its table. Lines go in groups, because handing them over one at a

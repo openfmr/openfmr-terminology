@@ -60,10 +60,10 @@ type Version struct {
 	Unsure, Properties            []string
 	CaseSensitive                 *bool
 	Concepts                      int32
-	Searchable                    bool
+	Searchable, Mapped            bool
 }
 
-const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable"
+const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable, mapped"
 
 // Versions returns the loaded versions of one code system, or of all with "".
 func (t *Tx) Versions(url string) ([]Version, error) {

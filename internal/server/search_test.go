@@ -120,11 +120,11 @@ func TestSearch(t *testing.T) {
 	old := answer.Common
 	defer func() { answer.Common = old }()
 	for _, answer.Common = range []int{old, 1} { // the way for rare words, and the way for common ones
-		t.Run(fmt.Sprint(answer.Common), search)
+		t.Run(fmt.Sprint(answer.Common), searchWords)
 	}
 }
 
-func search(t *testing.T) {
+func searchWords(t *testing.T) {
 	w := start(t, "")
 	w.snomed(sample.SNOMED{Concepts: 300, Date: "20260101"})
 	w.others()

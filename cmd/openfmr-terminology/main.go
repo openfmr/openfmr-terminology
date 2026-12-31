@@ -32,6 +32,7 @@ const usage = `Usage: openfmr-terminology COMMAND
   loads                       list the loads, and how far they are
   stop LOAD                   stop a load that is running
   list                        list the code systems that are loaded
+  maps                        list the maps between code systems that are loaded
   show URL CODE               show a code in every loaded version
   remove LOAD                 remove everything that a load brought
   default URL [VERSION]       choose the version that answers when none is named
@@ -60,7 +61,7 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 		return nil
 	}
 	name, args := args[0], args[1:]
-	need := map[string]int{"migrate": 0, "loads": 0, "list": 0, "stop": 1, "remove": 1, "show": 2}
+	need := map[string]int{"migrate": 0, "loads": 0, "list": 0, "maps": 0, "stop": 1, "remove": 1, "show": 2}
 	n, known := need[name]
 	switch {
 	case name == "load":
@@ -93,6 +94,8 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 		return loads(ctx, db, out)
 	case "list":
 		return list(ctx, db, out)
+	case "maps":
+		return maps(ctx, db, out)
 	case "show":
 		return show(ctx, db, out, args[0], args[1])
 	}
@@ -129,7 +132,7 @@ func (o only) String() string { return "" }
 func (o only) Set(s string) error {
 	name, value, ok := strings.Cut(s, "=")
 	if !ok {
-		return errors.New("must be COLUMN=VALUE")
+		return errors.New("must be NAME=VALUE")
 	}
 	o[name] = value
 	return nil
@@ -143,7 +146,7 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	if _, ok := source.Formats[format]; !ok && format != "-h" {
 		return fmt.Errorf("the format %q is not known; use snomed, loinc, icd11, icd10, csv or fhir", format)
 	}
-	var o source.Options
+	o := source.Options{MapSystems: map[string]string{}}
 	var by, parents string
 	o.CSV.Only, o.CSV.ParentsOnly = map[string]string{}, map[string]string{}
 	f := flag.NewFlagSet("load "+format, flag.ContinueOnError)
@@ -162,6 +165,7 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	f.StringVar(&o.CSV.ParentsCode, "parents-code", "", "csv: its column with the code")
 	f.StringVar(&o.CSV.ParentsUp, "parents-parent", "", "csv: its column with the wider code")
 	f.Var(only(o.CSV.ParentsOnly), "parents-only", "csv: only its lines with COLUMN=VALUE. Can be repeated")
+	f.Var(only(o.MapSystems), "map-system", "snomed: REFSET=ADDRESS says which code system a simple map is for, because the files don't. Can be repeated")
 	if err := f.Parse(args[min(1, len(args)):]); err != nil {
 		return err
 	}
@@ -255,6 +259,19 @@ func list(ctx context.Context, db *pgxpool.Pool, out io.Writer) error {
 			v.Title += " (chosen)"
 		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%s\t%s\n", v.LoadID, v.URL, v.Version, v.Concepts, v.Content, v.Title)
+	}
+	return w.Flush()
+}
+
+func maps(ctx context.Context, db *pgxpool.Pool, out io.Writer) error {
+	all, err := store.Maps(ctx, db)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "LOAD\tMAP\tVERSION\tMATCHES\tFROM\tTO\t")
+	for _, m := range all {
+		fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%s\t%s\t%s\n", m.LoadID, m.URL, m.Version, m.Matches, m.From, m.To, m.Refused)
 	}
 	return w.Flush()
 }

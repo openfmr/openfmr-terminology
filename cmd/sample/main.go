@@ -20,10 +20,10 @@ func main() {
 	dir := flag.Arg(0)
 	err := sample.Small(dir)
 	if err == nil {
-		err = sample.SNOMED{Concepts: *concepts, Date: "20260101", Circle: true}.Write(filepath.Join(dir, "snomed-20260101"))
+		err = sample.SNOMED{Concepts: *concepts, Date: "20260101", Circle: true, Maps: true}.Write(filepath.Join(dir, "snomed-20260101"))
 	}
 	if err == nil {
-		err = sample.SNOMED{Concepts: *concepts, Extra: 10, Date: "20260701"}.Write(filepath.Join(dir, "snomed-20260701"))
+		err = sample.SNOMED{Concepts: *concepts, Extra: 10, Date: "20260701", Maps: true}.Write(filepath.Join(dir, "snomed-20260701"))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

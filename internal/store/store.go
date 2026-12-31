@@ -3,6 +3,8 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -97,4 +99,25 @@ func Defaults(ctx context.Context, db *pgxpool.Pool) (map[string]string, error) 
 	all, url, version := map[string]string{}, "", ""
 	_, err = pgx.ForEachRow(rows, []any{&url, &version}, func() error { all[url] = version; return nil })
 	return all, err
+}
+
+// Map is a loaded map between code systems.
+type Map struct {
+	LoadID       int32
+	URL, Version string
+	Matches      int
+	From, To     string
+	Refused      string // why it can't be used
+}
+
+// Maps lists the loaded maps.
+func Maps(ctx context.Context, db *pgxpool.Pool) ([]Map, error) {
+	const systems = "(SELECT coalesce(string_agg(DISTINCT coalesce(nullif(g->>'%[1]s', ''), 'not known'), ' '), '') FROM jsonb_array_elements(m.groups) g)"
+	rows, err := db.Query(ctx, fmt.Sprintf("SELECT m.load_id, m.url, m.version, coalesce(n.count, 0)::int, "+systems+", "+strings.ReplaceAll(systems, "%[1]s", "%[2]s")+`, m.refused
+		FROM concept_map m LEFT JOIN (SELECT load_id, map, count(*) FROM mapping GROUP BY 1, 2) n ON n.load_id = m.load_id AND n.map = m.id
+		ORDER BY m.url, m.version, m.load_id`, "source", "target"))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Map])
 }

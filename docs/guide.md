@@ -39,7 +39,8 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | `CodeSystem/$subsumes` | `system`, `version`, `codeA`, `codeB`, `codingA`, `codingB` |
 | `ValueSet/$validate-code` | `url`, `valueSetVersion`, `system`, `systemVersion`, `code`, `display`, `coding`, `codeableConcept`, `abstract` |
 | `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations` |
-| `CodeSystem`, `ValueSet` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
+| `ConceptMap/$translate` | `url`, `conceptMapVersion`, `system`, `version`, `code`, `coding`, `codeableConcept`, `source`, `target`, `targetsystem`, `reverse` |
+| `CodeSystem`, `ValueSet`, `ConceptMap` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
 
 With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parameter is refused**, because ignoring it could make the answer wrong.
 
@@ -132,6 +133,39 @@ curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhi
 ## Languages
 
 `displayLanguage` chooses the language of `display` in `$lookup` and `$expand`, such as `es` or `es-MX, es, en`. Codes without a name in it keep their usual display. For SNOMED CT it can also be a language reference set, such as `en-x-sctlang-90000000-00005080-04`.
+
+## Maps
+
+`ConceptMap/$translate` finds the matching codes in another code system:
+
+```sh skip
+curl 'http://127.0.0.1:8170/fhir/ConceptMap/$translate?url=http://snomed.info/sct?fhir_cm=900000000000527005&system=http://snomed.info/sct&code=CODE'
+```
+
+Maps come from two places, and `openfmr-terminology maps` lists them:
+
+- **ConceptMaps** in the FHIR packages that you load.
+- **SNOMED CT releases**, at the address `http://snomed.info/sct?fhir_cm=REFSET`:
+
+| Reference set | What it gives |
+|---|---|
+| `900000000000527005` SAME AS | What to use for an old concept: `equal` |
+| `900000000000526001` REPLACED BY | `equivalent` |
+| `900000000000523009` POSSIBLY EQUIVALENT TO, `900000000000530003` ALTERNATIVE | `inexact` |
+| Simple maps to or from other code systems | `relatedto`, because the files don't say how close |
+
+The files of simple maps don't say which code system they are for. Name it when you load, or the answers have a code without a system:
+
+```sh skip
+openfmr-terminology load snomed -rights-confirmed-by "Your name" -map-system REFSET=http://example.org/codes RELEASE.zip
+```
+
+- **Look at how close each match is** before you use it. `wider`, `narrower` and `inexact` are not the same thing. What the map comments is in `message`.
+- `"result": false` means that the map was understood and has no match for this code. It does not mean that no such code exists.
+- Without `url`, all loaded maps that fit are used, and each match names its map in `source`. **Name the map if you can**: maps are made for a purpose.
+- `reverse=true` finds which codes are mapped to this one. `wider` then becomes `narrower`.
+- **Refused by name, with `422`:** maps with rules, such as from SNOMED CT to ICD-10, which can depend on the age or sex of the patient; matches that depend on other facts; maps that use another map; and maps in the way of FHIR R5.
+- Maps that were loaded before the server could translate must be loaded again.
 
 ## What `$lookup` tells
 

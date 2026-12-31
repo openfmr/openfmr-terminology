@@ -4,7 +4,7 @@
 2. **Done: the questions of the OpenFMR engine.** `$validate-code`, `$subsumes`, searching for a `CodeSystem` or `ValueSet`, and listing value sets with `$expand`, without search.
 3. **Done: `$lookup`, and searching** in `$expand` by the start of words in several languages.
 4. **Done: ECL for SNOMED CT:** `<`, `<<`, `<!`, `>`, `>>`, `>!`, `^`, `*`, `AND`, `OR`, `MINUS` and refinements.
-5. `$translate`, with ConceptMaps and simple SNOMED CT maps.
+5. **Done: `$translate`**, with ConceptMaps, simple SNOMED CT maps, and what SNOMED CT says about old concepts.
 6. An admin page with uploads and a login, a guide, and a script that measures speed, memory and disk.
 
 Later: the HL7 terminology tests, full ECL, codes made of several codes, `$closure`, syndication, R5 and XML.

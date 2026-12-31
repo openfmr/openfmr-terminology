@@ -353,6 +353,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	strange := 0
+	maps := &refsetMaps{out: out, version: version, systems: o.MapSystems, ids: map[string]int{}}
 	for _, f := range refsets {
 		err := lines(s, f, tab, []string{"active", "refsetId", "referencedComponentId"}, func(r row) error {
 			if r.get("active") != "1" {
@@ -366,11 +367,17 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 				strange++
 				return nil
 			}
+			if err := maps.row(r); err != nil {
+				return err
+			}
 			return out.Member(strings.Clone(r.get("refsetId")), strings.Clone(r.get("referencedComponentId")))
 		})
 		if err != nil {
 			return err
 		}
+	}
+	if m := maps.unknown(); m != "" {
+		return fmt.Errorf("-map-system names %s, but the release has no simple map with this number", m)
 	}
 	if strange > 0 {
 		out.Note("%d members belong to reference sets that are not in the release, and were left out", strange)

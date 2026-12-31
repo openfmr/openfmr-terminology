@@ -182,19 +182,19 @@ func (b *builder) check(s *set, path []*set) error {
 	return nil
 }
 
-type source struct {
+type origin struct {
 	version Version
 	named   bool     // the value set names this version
 	listed  []string // codes that the value set names one by one
 }
 
 // sources finds the versions from which a value set takes its codes. With system, only of that one.
-func (b *builder) sources(s *set, system string, path []*set) ([]*source, error) {
+func (b *builder) sources(s *set, system string, path []*set) ([]*origin, error) {
 	if err := b.check(s, path); err != nil {
 		return nil, err
 	}
-	var all []*source
-	add := func(x *source) {
+	var all []*origin
+	add := func(x *origin) {
 		for _, have := range all {
 			if have.version.ID == x.version.ID {
 				have.named = have.named && x.named
@@ -213,7 +213,7 @@ func (b *builder) sources(s *set, system string, path []*set) ([]*source, error)
 			if err != nil {
 				return nil, needs(err)
 			}
-			x := &source{version: v, named: i.Version != ""}
+			x := &origin{version: v, named: i.Version != ""}
 			for _, c := range i.Concept {
 				x.listed = append(x.listed, c.Code)
 			}
@@ -706,7 +706,7 @@ func (b *builder) search(v Version, query, typed string) (string, error) {
 }
 
 // describe adds what the codes of a page are called, and their URIs.
-func (t *Tx) describe(page *Page, sources []*source, e Expansion) error {
+func (t *Tx) describe(page *Page, sources []*origin, e Expansion) error {
 	for n, from := range sources {
 		var ids []int32
 		for _, l := range page.Codes {

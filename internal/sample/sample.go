@@ -35,6 +35,7 @@ type SNOMED struct {
 	Extra    int    // more concepts at the end, to have a newer release
 	Circle   bool   // three concepts are each above the other
 	Outside  bool   // one relationship leads out of the release
+	Maps     bool   // with maps to and from other code systems, and what to use for old concepts
 }
 
 var words = strings.Fields("amber basal coral distal ember fallow gentle hollow inner jagged kindled lateral muted narrow outer pallid quiet rugged silent tender upper vivid woven yonder")
@@ -163,7 +164,52 @@ func (s SNOMED) Write(dir string) (err error) {
 	if s.Outside {
 		relate(ID(4, "10"), isA, ID(99_999_999, "10"), 0)
 	}
+	if s.Maps {
+		if err := s.maps(dir, refset, func(code string) { concept(code, 1, "Made-up map "+code, "metadata") }); err != nil {
+			return err
+		}
+	}
 	line("module", "00000000-0000-4000-9000-000000000001", s.Date, 1, core, "900000000000534007", model, s.Date, s.Date)
+	return nil
+}
+
+// The reference sets of the maps. The first two are what SNOMED CT itself uses for old concepts.
+const (
+	SameAs = "900000000000527005"
+	WasA   = "900000000000528000"
+)
+
+// MapTo, MapFrom and MapRules are made-up maps.
+var MapTo, MapFrom, MapRules = ID(80_000_001, "10"), ID(80_000_002, "10"), ID(80_000_003, "10")
+
+func (s SNOMED) maps(dir, head string, concept func(string)) error {
+	for _, c := range []string{SameAs, WasA, MapTo, MapFrom, MapRules} {
+		concept(c)
+	}
+	n := 0
+	for name, f := range map[string]struct {
+		columns string
+		rows    [][]string
+	}{
+		"cRefset_Association":   {"targetComponentId", [][]string{{SameAs, ID(49, "10"), ID(48, "10")}, {WasA, ID(49, "10"), ID(20, "10")}}},
+		"sRefset_SimpleMapFrom": {"mapTarget", [][]string{{MapTo, ID(5, "10"), "ZZ10"}, {MapTo, ID(6, "10"), "ZZ10"}, {MapTo, ID(7, "10"), "ZZ11"}}},
+		"sRefset_SimpleMapTo":   {"mapSource", [][]string{{MapFrom, ID(8, "10"), "old-8"}}},
+		"iisssccRefset_ExtendedMap": {"mapGroup\tmapPriority\tmapRule\tmapAdvice\tmapTarget\tcorrelationId\tmapCategoryId",
+			[][]string{{MapRules, ID(5, "10"), "1", "1", "IFA 248152002 | Female |", "Made up", "ZZ10", "447561005", "447637006"}}},
+	} {
+		text := head + "\t" + f.columns + "\r\n"
+		for _, r := range f.rows {
+			n++
+			text += fmt.Sprintf("00000000-0000-4000-9000-%012d\t%s\t1\t%s\t%s\r\n", 1000+n, s.Date, core, strings.Join(r, "\t"))
+		}
+		file := filepath.Join(dir, "Snapshot", "Refset", "Map", "der2_"+name+"Snapshot_XX1000999_"+s.Date+".txt")
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
