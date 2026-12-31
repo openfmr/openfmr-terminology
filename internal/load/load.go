@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/openfmr/openfmr-terminology/internal/database"
 	"github.com/openfmr/openfmr-terminology/internal/graph"
 	"github.com/openfmr/openfmr-terminology/internal/source"
+	"github.com/openfmr/openfmr-terminology/internal/words"
 )
 
 // MaxConcepts is the most codes that one load may have.
@@ -44,6 +47,7 @@ var tables = []struct {
 	{"parent", []string{"load_id", "child", "parent"}, []string{"UNIQUE (child, parent)", "(parent)"}},
 	{"above", []string{"load_id", "ancestor", "concept"}, []string{"UNIQUE (ancestor, concept)", "UNIQUE (concept, ancestor)"}},
 	{"resource", []string{"load_id", "type", "url", "version", "body"}, []string{"(type, md5(url))"}},
+	{"search", []string{"load_id", "concept", "length", "words"}, []string{"USING gin (words)", "(concept)"}},
 }
 
 const (
@@ -55,6 +59,8 @@ const (
 	tableParent
 	tableAbove
 	tableResource
+	tableSearch
+	tableCount
 )
 
 func partition(table string, load int32) string { return fmt.Sprintf("%s_l%d", table, load) }
@@ -107,12 +113,13 @@ type loader struct {
 	versions []version
 	codes    map[string]int32 // of the current version
 	names    []string         // the code of each number, to report circles
+	displays []uint64         // a hash of the display of each number
 	edges    []graph.Edge
 	members  map[[2]int32]struct{}
 	notes    []string
 
-	batches [len8][][]any
-	queues  [len8]chan [][]any
+	batches [tableCount][][]any
+	queues  [tableCount]chan [][]any
 	writers sync.WaitGroup
 
 	mu    sync.Mutex
@@ -120,8 +127,6 @@ type loader struct {
 	done  atomic.Int64
 	total atomic.Int64
 }
-
-const len8 = 8 // tables
 
 // Run loads a release. It returns after everyone can use it, or with an error and nothing changed.
 func Run(ctx context.Context, db *pgxpool.Pool, set *archive.Set, o Options) (Result, error) {
@@ -362,8 +367,8 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, searchable)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true)`,
 				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...))
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
@@ -559,6 +564,10 @@ func (l *loader) Concept(c source.Concept) error {
 	l.codes[c.Code] = n
 	l.names = append(l.names, c.Code)
 	v.concepts++
+	l.displays = append(l.displays, hash(c.Display))
+	if err := l.search(n, c.Display); err != nil {
+		return err
+	}
 	return l.put(tableConcept, l.id, v.id, n, c.Code, c.Display, c.Inactive, c.Abstract, c.Place)
 }
 
@@ -575,7 +584,29 @@ func (l *loader) Name(code string, n source.Name) error {
 	if !source.CheckText(n.Text) || !source.CheckText(n.Kind) || !source.CheckText(n.Language) {
 		return errText
 	}
+	// Definitions are long, and would be found by almost every word.
+	if n.Kind != "definition" && n.Kind != source.SNOMEDDefinition && hash(n.Text) != l.displays[c] {
+		if err := l.search(c, n.Text); err != nil {
+			return err
+		}
+	}
 	return l.put(tableName, l.id, c, n.Language, n.Kind, n.Text, n.Preferred, n.Acceptable)
+}
+
+var seed = maphash.MakeSeed()
+
+func hash(s string) uint64 { return maphash.String(seed, s) }
+
+func (l *loader) search(concept int32, name string) error {
+	list := words.Split(name)
+	if len(list) == 0 {
+		return nil
+	}
+	v := pgtype.TSVector{Valid: true}
+	for _, w := range list {
+		v.Lexemes = append(v.Lexemes, pgtype.TSVectorLexeme{Word: w})
+	}
+	return l.put(tableSearch, l.id, concept, int32(utf8.RuneCountInString(name)), v)
 }
 
 func (l *loader) Property(code string, p source.Property) error {

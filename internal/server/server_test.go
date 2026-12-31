@@ -455,7 +455,7 @@ func TestValueSets(t *testing.T) {
 	expand("[]", "url", "http://example.org/fever", "count", "0")
 	expand("422 incomplete", "url", "http://example.org/unknown-part")
 	expand("422 incomplete", "url", "http://example.org/animals")
-	expand("422 not-supported", "url", "http://example.org/fever", "filter", "mild")
+	expand("422 not-supported", "url", "http://example.org/fever", "contextDirection", "incoming")
 	expand("400 invalid", "url", "http://example.org/fever", "count", "-1")
 	if o := expand("[LA99901-1 LA99902-9]", "url", "http://loinc.org/vs/LL9991-1"); o["expansion"].(map[string]any)["extension"] == nil {
 		t.Error("it does not say that the files don't list all LOINC codes")

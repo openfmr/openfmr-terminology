@@ -26,10 +26,11 @@ if [ -z "$urls" ]; then
 	done
 fi
 
+# More tests at a time would need more connections than PostgreSQL allows.
 pids= n=0
 for url in $urls; do
 	n=$((n + 1))
-	OPENFMR_TERMINOLOGY_TEST_URL="$url" go test -count=1 "$@" ./... >"$logs/$n" 2>&1 &
+	OPENFMR_TERMINOLOGY_TEST_URL="$url" go test -count=1 -parallel 3 "$@" ./... >"$logs/$n" 2>&1 &
 	pids="$pids $!"
 done
 failed=0 n=0

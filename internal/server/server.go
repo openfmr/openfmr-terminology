@@ -56,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /fhir/metadata", s.metadata)
 	for path, h := range map[string]handler{
 		"/fhir/CodeSystem/$validate-code": validateCode,
+		"/fhir/CodeSystem/$lookup":        lookup,
 		"/fhir/CodeSystem/$subsumes":      subsumes,
 		"/fhir/ValueSet/$validate-code":   validateInSet,
 		"/fhir/ValueSet/$expand":          expand,

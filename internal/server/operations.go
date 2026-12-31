@@ -45,6 +45,13 @@ func about(t *answer.Tx, r answer.Result, c coding, abstract, asked bool) (objec
 			list = append(list, object{"name": "inactive", "valueBoolean": true})
 		}
 	}
+	uri, err := t.URI(r)
+	if err != nil {
+		return nil, err
+	}
+	if uri != "" {
+		list = append(list, object{"name": "uri", "valueUri": uri})
+	}
 	if r.Version.Version != "" {
 		list = append(list, object{"name": "version", "valueString": r.Version.Version})
 	}
@@ -174,7 +181,19 @@ func expand(t *answer.Tx, p params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	page, err := t.Expand(address, version, offset, count, active)
+	names, _, err := p.boolean("includeDesignations")
+	if err != nil {
+		return nil, err
+	}
+	filter, err := p.one("filter")
+	if err != nil {
+		return nil, err
+	}
+	languages, err := p.languages()
+	if err != nil {
+		return nil, err
+	}
+	page, err := t.Expand(answer.Expansion{URL: address, Version: version, Offset: offset, Count: count, ActiveOnly: active, Filter: filter, Languages: languages, Names: names})
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +211,18 @@ func expand(t *answer.Tx, p params) (any, error) {
 		}
 		if c.Abstract {
 			o["abstract"] = true
+		}
+		if len(c.Names) > 0 {
+			var list []object
+			for _, n := range c.Names {
+				list = append(list, designation(n, c.System))
+			}
+			o["designation"] = list
+		}
+		if c.URI != "" {
+			// R4 has no place for it, so this is how FHIR says it for R5.
+			o["extension"] = []object{{"url": "http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.contains.property", "extension": []object{
+				{"url": "code", "valueCode": "uri"}, {"url": "value", "valueString": c.URI}}}}
 		}
 		codes = append(codes, o)
 	}
@@ -219,6 +250,119 @@ func expand(t *answer.Tx, p params) (any, error) {
 		o["title"] = page.Title
 	}
 	return o, nil
+}
+
+func (p params) languages() ([]string, error) {
+	s, err := p.one("displayLanguage")
+	if err != nil {
+		return nil, err
+	}
+	return answer.Languages(s)
+}
+
+func designation(n answer.Name, system string) object {
+	o := object{"value": n.Text}
+	if n.Language != "" {
+		o["language"] = n.Language
+	}
+	if n.Kind != "" {
+		use := object{"code": n.Kind}
+		if strings.Trim(n.Kind, "0123456789") == "" {
+			use["system"] = system
+		}
+		o["use"] = use
+	}
+	return o
+}
+
+func lookup(t *answer.Tx, p params) (any, error) {
+	var system, version string
+	if err := p.all(map[string]*string{"system": &system, "version": &version}); err != nil {
+		return nil, err
+	}
+	languages, err := p.languages()
+	if err != nil {
+		return nil, err
+	}
+	p.used["property"] = true
+	if len(p.values["property"]) > 100 {
+		return nil, bad("too many properties")
+	}
+	if len(p.codings["codeableConcept"]) > 0 {
+		return nil, bad("give code and system, or coding")
+	}
+	codes, err := p.theCodes(system, version)
+	if err != nil {
+		return nil, err
+	}
+	c := codes[0]
+	if c.System == "" {
+		return nil, bad("name the code system with system")
+	}
+	d, err := t.Lookup(c.System, c.Version, c.Code, languages, p.values["property"])
+	if err != nil {
+		return nil, err
+	}
+	title, display := d.Version.Title, d.Display
+	if title == "" {
+		title = d.Version.URL
+	}
+	if display == "" {
+		display = d.Concept.Code // FHIR wants a text, and there is none
+	}
+	list := []object{{"name": "name", "valueString": title}}
+	if d.Version.Version != "" {
+		list = append(list, object{"name": "version", "valueString": d.Version.Version})
+	}
+	list = append(list, object{"name": "display", "valueString": display})
+	for _, n := range d.Names {
+		x := designation(n, d.Version.URL)
+		part := []object{}
+		if v, ok := x["language"]; ok {
+			part = append(part, object{"name": "language", "valueCode": v})
+		}
+		if v, ok := x["use"]; ok {
+			part = append(part, object{"name": "use", "valueCoding": v})
+		}
+		list = append(list, object{"name": "designation", "part": append(part, object{"name": "value", "valueString": n.Text})})
+	}
+	var group []object
+	for i, x := range d.Properties {
+		part := property(x)
+		if x.Group == 0 {
+			list = append(list, object{"name": "property", "part": part})
+			continue
+		}
+		group = append(group, object{"name": "subproperty", "part": part})
+		if i+1 == len(d.Properties) || d.Properties[i+1].Group != x.Group {
+			list = append(list, object{"name": "property", "part": append([]object{{"name": "code", "valueCode": "609096000"}}, group...)})
+			group = nil
+		}
+	}
+	return parameters(list...), nil
+}
+
+func property(x answer.Property) []object {
+	value := object{"name": "value"}
+	switch x.Kind {
+	case "code":
+		value["valueCode"] = x.Value
+	case "boolean", "integer", "decimal", "coding":
+		if !json.Valid([]byte(x.Value)) { // such as a number written in a way that JSON does not allow
+			value["valueString"] = x.Value
+			break
+		}
+		value["value"+strings.ToUpper(x.Kind[:1])+x.Kind[1:]] = json.RawMessage(x.Value)
+	case "dateTime":
+		value["valueDateTime"] = x.Value
+	default:
+		value["valueString"] = x.Value
+	}
+	part := []object{{"name": "code", "valueCode": x.Code}, value}
+	if x.Display != "" {
+		part = append(part, object{"name": "description", "valueString": x.Display})
+	}
+	return part
 }
 
 func uuid() string {
@@ -393,7 +537,7 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("mode") == "terminology" {
 		write(w, 200, object{"resourceType": "TerminologyCapabilities", "status": "active", "date": date, "kind": "instance",
 			"software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
-			"expansion":    object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}}},
+			"expansion":    object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}}},
 			"validateCode": object{"translations": true}})
 		return
 	}
@@ -407,7 +551,7 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, object{"resourceType": "CapabilityStatement", "status": "active", "date": date, "kind": "instance", "fhirVersion": "4.0.1",
 		"format": []string{"application/fhir+json"}, "software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
 		"rest": []object{{"mode": "server", "resource": []object{
-			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "subsumes")),
+			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "lookup"), operation("CodeSystem", "subsumes")),
 			resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),
 		}}}})
 }

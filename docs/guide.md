@@ -35,9 +35,10 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | Request | Parameters |
 |---|---|
 | `CodeSystem/$validate-code` | `url`, `version`, `code`, `display`, `coding`, `codeableConcept`, `abstract` |
+| `CodeSystem/$lookup` | `system`, `version`, `code`, `coding`, `displayLanguage`, `property` |
 | `CodeSystem/$subsumes` | `system`, `version`, `codeA`, `codeB`, `codingA`, `codingB` |
 | `ValueSet/$validate-code` | `url`, `valueSetVersion`, `system`, `systemVersion`, `code`, `display`, `coding`, `codeableConcept`, `abstract` |
-| `ValueSet/$expand` | `url`, `valueSetVersion`, `count`, `offset`, `activeOnly` |
+| `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations` |
 | `CodeSystem`, `ValueSet` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
 
 With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parameter is refused**, because ignoring it could make the answer wrong.
@@ -84,3 +85,30 @@ They come from the FHIR packages that you load. These also work without loading 
 Supported filters: `is-a`, `descendent-of`, `is-not-a` and `generalizes`; `parent`, `child` and `ancestor`; `=`, `in`, `not-in` and `exists` on the properties of a code system; and reference sets of SNOMED CT with `in`. Not yet: ECL, `regex`, LOINC parts named by their code, and value sets inside a request.
 
 `$expand` gives at most 1000 codes at a time. Without `count`, a larger value set is refused with `too-costly`.
+
+## Search
+
+`filter` in `$expand` finds codes by their names, for lists that shorten while someone types:
+
+```sh skip
+curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs&filter=fev+mil&count=20'
+```
+
+- Each word is the start of a word in the name, in any order. All of them must be in the same name.
+- It searches the names in **all loaded languages**. Capital letters and accents don't matter.
+- A whole code also finds itself.
+- The shortest matching name comes first, and codes that are no longer active come later.
+- Definitions are not searched.
+- **Languages without spaces between words**, such as Chinese, Japanese and Thai, are not split into words yet. Only the start of a name, or of a part after a space or punctuation, is found.
+- A list with `count` has no `total` if counting takes too long.
+- Versions that were loaded before the server could search are refused with `422`. Remove and load them again.
+
+## Languages
+
+`displayLanguage` chooses the language of `display` in `$lookup` and `$expand`, such as `es` or `es-MX, es, en`. Codes without a name in it keep their usual display. For SNOMED CT it can also be a language reference set, such as `en-x-sctlang-90000000-00005080-04`.
+
+## What `$lookup` tells
+
+The name, the names in other languages, the codes one step above, and all properties. SNOMED CT relationships are properties too, and those that belong together are in one property `609096000`. The codes one step below come only with `property=child`.
+
+For ICD-11, answers always have the URI together with the code and the title, as WHO wants.

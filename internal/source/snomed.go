@@ -11,13 +11,16 @@ import (
 	"github.com/openfmr/openfmr-terminology/internal/archive"
 )
 
+// SNOMEDDefinition is the kind of a name that is a definition.
+const SNOMEDDefinition = "900000000000550004"
+
 const (
 	snomedURL = "http://snomed.info/sct"
 
 	isA         = "116680003"
 	fsn         = "900000000000003001"
 	synonym     = "900000000000013009"
-	definition  = "900000000000550004"
+	definition  = SNOMEDDefinition
 	preferred   = "900000000000548007"
 	acceptable  = "900000000000549004"
 	primitive   = "900000000000074008"

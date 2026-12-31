@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/openfmr/openfmr-terminology/internal/words"
 )
 
 // set is a ValueSet, as far as it is needed to work out its codes.
@@ -545,15 +547,32 @@ type Listed struct {
 	System, Version    string
 	Code, Display      string
 	Inactive, Abstract bool
+	Names              []Name // only if asked for
+	URI                string // of ICD-11
+
+	id int32
+	n  int // which source it is from
+}
+
+// Expansion says what to list.
+type Expansion struct {
+	URL, Version string
+	Offset       int
+	Count        int // -1 for all
+	ActiveOnly   bool
+	// Filter has the starts of words, in any order. All of them must be in one name, in any language.
+	Filter    string
+	Languages []string // for the display
+	Names     bool
 }
 
 // MaxPage is the most codes in one answer.
 const MaxPage = 1000
 
-// Expand lists codes of a value set. Codes that only group others come last. count is -1 if the caller
-// wants all.
-func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Page, error) {
-	list, err := t.findSets(url, version)
+// Expand lists codes of a value set. Codes that only group others come last. With a filter, codes with
+// the shortest matching name come first.
+func (t *Tx) Expand(e Expansion) (Page, error) {
+	list, err := t.findSets(e.URL, e.Version)
 	if err != nil {
 		return Page{}, err
 	}
@@ -561,6 +580,10 @@ func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Pa
 	sources, err := b.sources(s, "", nil)
 	if err != nil {
 		return Page{}, err
+	}
+	typed := words.Split(e.Filter)
+	if strings.TrimSpace(e.Filter) != "" && len(typed) == 0 {
+		return Page{}, invalid("the filter has no letters or numbers")
 	}
 	page := Page{URL: s.URL, Version: s.Version, Title: s.Title, Total: -1}
 	b.parts = 0
@@ -574,10 +597,20 @@ func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Pa
 		if err != nil {
 			return Page{}, err
 		}
-		if activeOnly {
+		if e.ActiveOnly {
 			condition += " AND NOT c.inactive"
 		}
-		from = append(from, fmt.Sprintf("SELECT %d AS n, c.code, c.display, c.inactive, c.abstract FROM concept c WHERE c.load_id = %d AND c.version_id = %d AND NOT c.place AND %s", i, v.LoadID, v.ID, condition))
+		found, length := "", "0"
+		if len(typed) > 0 {
+			if !v.Searchable {
+				return Page{}, notKnown("a code system that the value set uses was loaded before this server could search; load it again")
+			}
+			if found, err = b.search(v, words.Query(typed), strings.TrimSpace(e.Filter)); err != nil {
+				return Page{}, err
+			}
+			length = "m.length"
+		}
+		from = append(from, fmt.Sprintf("SELECT %d AS n, %s AS length, c.id, c.code, c.display, c.inactive, c.abstract FROM concept c%s WHERE c.load_id = %d AND c.version_id = %d AND NOT c.place AND %s", i, length, found, v.LoadID, v.ID, condition))
 		page.Versions = append(page.Versions, v)
 		page.Open = page.Open || len(v.Unsure) > 0
 	}
@@ -586,29 +619,35 @@ func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Pa
 		return page, nil
 	}
 	all := strings.Join(from, " UNION ALL ")
-	limit := min(count, MaxPage)
-	if count < 0 {
+	limit := min(e.Count, MaxPage)
+	if e.Count < 0 {
 		limit = MaxPage + 1
 	}
-	rows, err := t.tx.Query(t.ctx, fmt.Sprintf("SELECT n, code, display, inactive, abstract FROM (%s) x ORDER BY abstract, n, code LIMIT %d OFFSET %d", all, limit, offset), b.args...)
+	order := "abstract, n, code"
+	if len(typed) > 0 {
+		order = "abstract, inactive, length, n, display, code"
+	}
+	rows, err := t.tx.Query(t.ctx, fmt.Sprintf("SELECT n, id, code, display, inactive, abstract FROM (%s) x ORDER BY %s LIMIT %d OFFSET %d", all, order, limit, e.Offset), b.args...)
 	if err != nil {
 		return Page{}, err
 	}
 	page.Codes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Listed, error) {
-		var n int
 		var l Listed
-		err := r.Scan(&n, &l.Code, &l.Display, &l.Inactive, &l.Abstract)
-		l.System, l.Version = sources[n].version.URL, sources[n].version.Version
+		err := r.Scan(&l.n, &l.id, &l.Code, &l.Display, &l.Inactive, &l.Abstract)
+		l.System, l.Version = sources[l.n].version.URL, sources[l.n].version.Version
 		return l, err
 	})
 	if err != nil {
 		return Page{}, err
 	}
 	if len(page.Codes) > MaxPage {
-		return Page{}, &Problem{422, "too-costly", fmt.Sprintf("the value set has more than %d codes; ask for a part of them with count and offset", MaxPage)}
+		return Page{}, &Problem{422, "too-costly", fmt.Sprintf("there are more than %d codes; ask for a part of them with count and offset", MaxPage)}
 	}
-	if len(page.Codes) < limit && (len(page.Codes) > 0 || offset == 0) {
-		page.Total = offset + len(page.Codes)
+	if err := t.describe(&page, sources, e); err != nil {
+		return Page{}, err
+	}
+	if len(page.Codes) < limit && (len(page.Codes) > 0 || e.Offset == 0) {
+		page.Total = e.Offset + len(page.Codes)
 		return page, nil
 	}
 	// The number is useful but not needed, so it may not use up the time for the answer.
@@ -622,4 +661,63 @@ func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Pa
 		page.Total, err = -1, nil
 	}
 	return page, err
+}
+
+// Common is from how many names on a word counts as common.
+var Common = 200_000
+
+// search returns the join that finds names. Its m.length is the length of the shortest name that matches.
+func (b *builder) search(v Version, query, typed string) (string, error) {
+	var common bool
+	err := b.t.tx.QueryRow(b.t.ctx, "SELECT count(*) >= $3 FROM (SELECT FROM search WHERE load_id = $1 AND words @@ $2::text::tsquery LIMIT $3) x", v.LoadID, query, Common).Scan(&common)
+	if err != nil {
+		return "", err
+	}
+	q, code := b.arg(query)+"::text::tsquery", b.arg(typed)+"::text" // someone can also type a code
+	if common {
+		// Look at the names of each code of the value set. Collecting all names with a common word first
+		// takes seconds, even if the value set is small. OFFSET 0 keeps PostgreSQL from doing it twice.
+		return fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE (SELECT min(s.length) FROM search s
+			WHERE s.load_id = %[1]d AND s.concept = c.id AND s.words @@ %[2]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code), nil
+	}
+	return fmt.Sprintf(` JOIN (SELECT concept, min(length) AS length FROM (
+		SELECT concept, length FROM search WHERE load_id = %[1]d AND words @@ %[3]s
+		UNION ALL SELECT id, 0 FROM concept WHERE load_id = %[1]d AND version_id = %[2]d AND code = %[4]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code), nil
+}
+
+// describe adds what the codes of a page are called, and their URIs.
+func (t *Tx) describe(page *Page, sources []*source, e Expansion) error {
+	for n, from := range sources {
+		var ids []int32
+		for _, l := range page.Codes {
+			if l.n == n {
+				ids = append(ids, l.id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		uris, err := t.addURIs(from.version, ids)
+		if err != nil {
+			return err
+		}
+		names := map[int32][]Name{}
+		if e.Names || len(e.Languages) > 0 {
+			if names, err = t.names(from.version.LoadID, ids); err != nil {
+				return err
+			}
+		}
+		for i := range page.Codes {
+			l := &page.Codes[i]
+			if l.n != n {
+				continue
+			}
+			l.URI = uris[l.id]
+			l.Display = display(from.version, l.Display, names[l.id], e.Languages)
+			if e.Names {
+				l.Names = names[l.id]
+			}
+		}
+	}
+	return nil
 }

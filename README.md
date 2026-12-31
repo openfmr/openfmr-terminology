@@ -2,7 +2,7 @@
 
 A terminology server for FHIR R4, in one Go program with PostgreSQL. It is meant to hold complete code systems, such as SNOMED CT, LOINC and ICD, and to answer questions about them.
 
-**It is at its start.** It loads code systems, says whether codes are right, and lists value sets. It has no search by words, no maps and no admin page yet. See [what is next](docs/plan.md).
+**It is at its start.** It loads code systems, says whether codes are right and what they mean, and searches in value sets. It has no maps, no ECL and no admin page yet. See [what is next](docs/plan.md).
 
 It never says that a code is wrong unless it has all codes of that version and fully understood the question. Otherwise it says that nobody knows, and why.
 
@@ -30,6 +30,7 @@ bin/openfmr-terminology serve &
 sleep 2
 curl 'http://127.0.0.1:8170/fhir/CodeSystem/$validate-code?url=http://snomed.info/sct&code=49999999102'
 curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=isa/49999999102&count=5'
+curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs&filter=num+hall+30&displayLanguage=es&count=5'
 ```
 
 **[The guide](docs/guide.md)** says how to connect the OpenFMR engine, what is answered, and what is not.
