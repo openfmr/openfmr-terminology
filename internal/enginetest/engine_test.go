@@ -53,7 +53,7 @@ func TestEngine(t *testing.T) {
 	if err := sample.Small(small); err != nil {
 		t.Fatal(err)
 	}
-	loadIt(t, db, "snomed", top, source.Options{})
+	loadIt(t, db, "snomed", top, source.Options{Complete: true})
 	sets := t.TempDir()
 	_ = os.WriteFile(filepath.Join(sets, "a.json"), []byte(`{"resourceType":"ValueSet","status":"active","url":"http://example.org/remote","compose":{"include":[{"system":"`+sct+`","filter":[{"property":"concept","op":"is-a","value":"`+sample.ID(1, "10")+`"}]}]}}`), 0o600)
 	loadIt(t, db, "fhir", sets, source.Options{})
@@ -101,7 +101,7 @@ func TestEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); loadIt(t, db, "snomed", next, source.Options{}) }()
+	go func() { defer close(done); loadIt(t, db, "snomed", next, source.Options{Complete: true}) }()
 	n := 0
 	for loading := true; loading; n++ {
 		select {

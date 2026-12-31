@@ -80,7 +80,7 @@ With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parame
 | Status | When |
 |---|---|
 | `404` | The code system, the value set or the version that was named is not loaded |
-| `422` | Not all codes of that code system are loaded |
+| `422` | Not all codes of that code system are loaded. SNOMED CT with fewer than 300,000 concepts counts as a part |
 | | The code is made of several codes, as SNOMED CT and ICD-11 allow |
 | | The code is not in the version that answers, but in another one that is loaded |
 | | ICD-10: the file says that a category can have more characters, but not which |

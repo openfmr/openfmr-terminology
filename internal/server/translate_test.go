@@ -64,7 +64,7 @@ func TestTranslate(t *testing.T) {
 	if err := (sample.SNOMED{Concepts: 300, Date: "20260101", Maps: true}).Write(dir); err != nil {
 		t.Fatal(err)
 	}
-	w.load("snomed", dir, source.Options{MapSystems: map[string]string{sample.MapTo: mms}})
+	w.load("snomed", dir, source.Options{Complete: true, MapSystems: map[string]string{sample.MapTo: mms}})
 	w.others()
 	const animals = "http://example.org/animals"
 	w.conceptMaps(

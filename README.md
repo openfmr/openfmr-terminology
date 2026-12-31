@@ -17,8 +17,8 @@ export OPENFMR_TERMINOLOGY_DATABASE_URL='postgres://postgres:...@127.0.0.1:5432/
 go build -o bin/ ./cmd/...
 bin/sample data/sample
 bin/openfmr-terminology migrate
-bin/openfmr-terminology load snomed -rights-confirmed-by "Your name" data/sample/snomed-20260101
-bin/openfmr-terminology load snomed -rights-confirmed-by "Your name" data/sample/snomed-20260701
+bin/openfmr-terminology load snomed -complete -rights-confirmed-by "Your name" data/sample/snomed-20260101
+bin/openfmr-terminology load snomed -complete -rights-confirmed-by "Your name" data/sample/snomed-20260701
 bin/openfmr-terminology list
 bin/openfmr-terminology show http://snomed.info/sct 49999999102
 ```
@@ -60,11 +60,12 @@ While a load runs, `loads` in another terminal shows how far it is, and `stop` w
 - **`-rights-confirmed-by` is always needed.** With your name you confirm that you may use the files. The name and time are saved.
 - **All or nothing.** A load can be used only when all of it is there. If it fails, is stopped or crashes, nothing changes, and the versions that were there still work.
 - **Versions stay side by side** until you `remove` the load that brought them.
-- **SNOMED CT needs the complete edition.** A national extension without the international content is refused.
+- **SNOMED CT needs the complete edition** to say that a code is wrong. A release with fewer than 300,000 concepts counts as a part: codes that are not in it are "not known", and it can't be searched. The made-up releases above are small, so they need `-complete`. Never use that with a part of SNOMED CT.
+- A national extension without the international content is refused.
 - **A table is not taken to be complete** unless you say so with `-complete`.
 - Codes in a circle, each above the other, count as equivalent. The load lists them.
 
-What was tested: ICD-11 with WHO's complete English file for 2026-01. The other formats **only with made-up files** in the layout that we know from their publishers, so please report a real release that is refused.
+What was tested with real files: ICD-11 with WHO's complete English file for 2026-01, and FHIR packages with HL7 Terminology 7.6.0, where every code and 2,434 value sets were compared with a separate calculation. SNOMED CT, LOINC, ICD-10 and tables were tested **only with made-up files** in the layout that we know from their publishers, so please report a real release that is refused.
 
 ## Work on it
 

@@ -13,8 +13,6 @@ import (
 type CSV struct {
 	Code, Display, Parent string
 	Only                  map[string]string // only lines with these values in these columns
-	// Complete says that the table has all codes, also retired ones. Files can't say that themselves.
-	Complete bool
 	// Parents is a second table that says what is wider than what, or nil.
 	Parents                *archive.Set
 	ParentsCode, ParentsUp string
@@ -31,7 +29,7 @@ func Table(s *archive.Set, o Options, out Out) error {
 		return errors.New("-url, -version and -code are needed")
 	}
 	f, content := s.Files[0], "fragment"
-	if o.CSV.Complete {
+	if o.Complete {
 		content = "complete"
 	} else {
 		out.Note("without -complete, a code that is not in the file is answered with \"not known\", not with \"wrong\"")

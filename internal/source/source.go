@@ -96,6 +96,9 @@ type Out interface {
 type Options struct {
 	URL, Version, Title, Language string
 	CSV                           CSV
+	// Complete says that a table, or a small SNOMED CT release, has all codes, also retired ones. The
+	// files can't say that themselves.
+	Complete bool
 	// MapSystems says which code system a simple map of SNOMED CT is for, by its reference set.
 	MapSystems map[string]string
 }

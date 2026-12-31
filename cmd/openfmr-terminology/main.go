@@ -163,7 +163,7 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	f.StringVar(&o.CSV.Display, "display", "", "csv: column with the display name")
 	f.StringVar(&o.CSV.Parent, "parent", "", "csv: column with the code that is one step wider")
 	f.Var(only(o.CSV.Only), "only", "csv: only lines with COLUMN=VALUE. Can be repeated")
-	f.BoolVar(&o.CSV.Complete, "complete", false, "csv: the file has all codes, also retired ones, so others are wrong")
+	f.BoolVar(&o.Complete, "complete", false, "csv, and snomed for small made-up editions: the files have all codes, also retired ones, so others are wrong")
 	f.StringVar(&parents, "parents-file", "", "csv: second file that says which code is wider")
 	f.StringVar(&o.CSV.ParentsCode, "parents-code", "", "csv: its column with the code")
 	f.StringVar(&o.CSV.ParentsUp, "parents-parent", "", "csv: its column with the wider code")

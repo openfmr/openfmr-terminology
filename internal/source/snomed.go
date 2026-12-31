@@ -31,6 +31,10 @@ const (
 	moduleTable = "moduledependencysnapshot"
 )
 
+// SmallestEdition is how many concepts a release must have to count as complete. The international edition
+// has far more, with retired ones. A smaller release is a part, such as the free one for patient summaries.
+const SmallestEdition = 300_000
+
 // SNOMED reads a release in the format RF2: the Snapshot files of one complete edition.
 func SNOMED(s *archive.Set, o Options, out Out) error {
 	// A folder may be Snapshot itself, so the file names decide.
@@ -237,8 +241,19 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	if title == "" {
 		title = "SNOMED CT"
 	}
+	if err := out.Stage("counting the concepts", sizes(concepts)); err != nil {
+		return err
+	}
+	total, content := 0, "complete"
+	if err := lines(s, concepts[0], tab, []string{"id"}, func(row) error { total++; return nil }); err != nil {
+		return err
+	}
+	if total < SmallestEdition && !o.Complete {
+		content = "fragment"
+		out.Note("there are only %d concepts, so this is taken to be a part of SNOMED CT. Codes that are not in it are not known, and lists of codes are refused", total)
+	}
 	sensitive := true
-	if _, err := out.System(System{URL: snomedURL, Version: version, Title: title, Language: language, Content: "complete", Hierarchy: "is-a", CaseSensitive: &sensitive}); err != nil {
+	if _, err := out.System(System{URL: snomedURL, Version: version, Title: title, Language: language, Content: content, Hierarchy: "is-a", CaseSensitive: &sensitive}); err != nil {
 		return err
 	}
 	if err := out.Stage("reading the concepts", sizes(concepts)); err != nil {

@@ -72,11 +72,11 @@ func leftovers(t *testing.T, db *pgxpool.Pool, id int32) int {
 func TestSNOMED(t *testing.T) {
 	t.Parallel()
 	db, _ := testdb.New(t)
-	first, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 3000, Date: "20260101", Circle: true}), source.Options{})
+	first, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 3000, Date: "20260101", Circle: true}), source.Options{Complete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 3000, Extra: 10, Date: "20260701"}), source.Options{Language: "es"})
+	second, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 3000, Extra: 10, Date: "20260701"}), source.Options{Complete: true, Language: "es"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestSNOMED(t *testing.T) {
 		t.Errorf("%d members", n)
 	}
 
-	if _, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 100, Date: "20260101"}), source.Options{}); err == nil || !strings.Contains(err.Error(), "loaded already") {
+	if _, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 100, Date: "20260101"}), source.Options{Complete: true}); err == nil || !strings.Contains(err.Error(), "loaded already") {
 		t.Errorf("the same version was loaded twice: %v", err)
 	}
 	if ok, err := Remove(t.Context(), db, first.Load); !ok || err != nil {
@@ -235,16 +235,16 @@ func TestDamagedFilesChangeNothing(t *testing.T) {
 		format, dir, says string
 		o                 source.Options
 	}{
-		"a cut off RF2 file":    {"snomed", edit(rf2(), "Relationship_", cut), "columns", source.Options{}},
-		"an extension alone":    {"snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101", Outside: true}), "without the international edition", source.Options{}},
-		"a wrong identifier":    {"snomed", edit(rf2(), "sct2_Concept_", replace("\n138875005", "\n"+secret)), "identifier", source.Options{}},
+		"a cut off RF2 file":    {"snomed", edit(rf2(), "Relationship_", cut), "columns", source.Options{Complete: true}},
+		"an extension alone":    {"snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101", Outside: true}), "without the international edition", source.Options{Complete: true}},
+		"a wrong identifier":    {"snomed", edit(rf2(), "sct2_Concept_", replace("\n138875005", "\n"+secret)), "identifier", source.Options{Complete: true}},
 		"text that is no UTF-8": {"icd11", edit(small(t), "SimpleTab", replace("fever", "fev\xffer")), "line 4", source.Options{}},
 		"a missing ICD-11 line": {"icd11", edit(small(t), "SimpleTab", replace("- - Made-up fever", "- - - Made-up fever")), "line 4", source.Options{}},
 		"a double LOINC code":   {"loinc", edit(small(t), "Loinc.csv", replace("99902-9", "99901-1")), "twice", source.Options{Version: "1"}},
 		"broken XML":            {"icd10", edit(small(t), "madeup.xml", cut), "madeup.xml", source.Options{URL: "http://example.org/icd"}},
 		"broken JSON":           {"fhir", edit(small(t), "CodeSystem-colours", cut), "JSON", source.Options{}},
 		"a circle in a package that names a missing code": {"fhir", edit(small(t), "CodeSystem-colours", replace(`{"code": "wavelength", "valueInteger": 700}`, `{"code": "parent", "valueCode": "gone"}`)), "not there", source.Options{}},
-		"a code system for a map that is not there":       {"snomed", rf2(), "no simple map", source.Options{MapSystems: map[string]string{"1": "http://example.org/x"}}},
+		"a code system for a map that is not there":       {"snomed", rf2(), "no simple map", source.Options{Complete: true, MapSystems: map[string]string{"1": "http://example.org/x"}}},
 		"no LOINC version": {"loinc", small(t), "-version", source.Options{}},
 	} {
 		dir := x.dir
@@ -274,7 +274,7 @@ func TestDamagedFilesChangeNothing(t *testing.T) {
 func TestStopAndCrash(t *testing.T) {
 	t.Parallel()
 	db, _ := testdb.New(t)
-	old, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101"}), source.Options{})
+	old, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101"}), source.Options{Complete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestStopAndCrash(t *testing.T) {
 
 	// Someone else asks it to stop.
 	asked := false
-	r, err := runWith(t.Context(), t, db, "snomed", next, source.Options{}, func(p Progress) {
+	r, err := runWith(t.Context(), t, db, "snomed", next, source.Options{Complete: true}, func(p Progress) {
 		if !asked {
 			asked = true
 			if ok, err := Stop(context.Background(), db, p.Load); !ok || err != nil {
@@ -297,7 +297,7 @@ func TestStopAndCrash(t *testing.T) {
 	// Ctrl+C.
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	r, err = runWith(ctx, t, db, "snomed", next, source.Options{}, nil)
+	r, err = runWith(ctx, t, db, "snomed", next, source.Options{Complete: true}, nil)
 	if !errors.Is(err, ErrStopped) || value[string](t, db, "SELECT state FROM load WHERE id = $1", r.Load) != "stopped" || leftovers(t, db, r.Load) != 0 {
 		t.Errorf("not stopped cleanly: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestStopAndCrash(t *testing.T) {
 	for i := range 60 {
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(time.Duration(i)*time.Millisecond/2, cancel)
-		r, err := runWith(ctx, t, db, "snomed", next, source.Options{}, nil)
+		r, err := runWith(ctx, t, db, "snomed", next, source.Options{Complete: true}, nil)
 		if err == nil {
 			t.Error("not stopped")
 		}
@@ -356,7 +356,7 @@ func TestStopAndCrash(t *testing.T) {
 func TestReadWhileLoading(t *testing.T) {
 	t.Parallel()
 	db, _ := testdb.New(t)
-	if _, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101"}), source.Options{}); err != nil {
+	if _, err := run(t, db, "snomed", release(t, sample.SNOMED{Concepts: 200, Date: "20260101"}), source.Options{Complete: true}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -377,7 +377,7 @@ func TestReadWhileLoading(t *testing.T) {
 	}()
 	dir := release(t, sample.SNOMED{Concepts: 2000, Date: "20260701"})
 	for range 3 {
-		r, err := run(t, db, "snomed", dir, source.Options{})
+		r, err := run(t, db, "snomed", dir, source.Options{Complete: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +413,7 @@ func TestEditions(t *testing.T) {
 		if err := os.WriteFile(found[0], []byte(head+rows), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		r, err := run(t, db, "snomed", dir, source.Options{})
+		r, err := run(t, db, "snomed", dir, source.Options{Complete: true})
 		switch {
 		case want == "" && (err == nil || !strings.Contains(err.Error(), "-version")):
 			t.Errorf("two editions: %v", err)

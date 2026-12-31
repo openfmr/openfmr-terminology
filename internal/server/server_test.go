@@ -94,7 +94,7 @@ func (w *world) snomed(s sample.SNOMED) load.Result {
 	if err := s.Write(dir); err != nil {
 		w.t.Fatal(err)
 	}
-	return w.load("snomed", dir, source.Options{})
+	return w.load("snomed", dir, source.Options{Complete: true})
 }
 
 func (w *world) others() {
@@ -296,6 +296,48 @@ func TestSubsumes(t *testing.T) {
 	}
 }
 
+// TestPart loads only a part of SNOMED CT. It may never say "no" or list codes as if they were all.
+func TestPart(t *testing.T) {
+	t.Parallel()
+	w := start(t, "")
+	dir := t.TempDir()
+	if err := (sample.SNOMED{Concepts: 100, Date: "20260101", Maps: true}).Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.load("snomed", dir, source.Options{}); !strings.Contains(fmt.Sprint(r.Notes), "a part of SNOMED CT") {
+		t.Errorf("taken to be complete: %v", r)
+	}
+	id := func(n int) string { return sample.ID(n, "10") }
+	yes := 0
+	for n := range 130 { // from 100 on, they are not there
+		for _, x := range [][]string{
+			{codeSystemValidate, "url", sct, "code", id(n)},
+			{setValidate, "url", sct + "?fhir_vs=isa/" + id(5), "system", sct, "code", id(n)},
+			{setValidate, "url", sct + "?fhir_vs", "system", sct, "code", id(n)},
+			{setValidate, "url", sct + "?fhir_vs=ecl/%2A%20MINUS%20%3C%3C" + id(5), "system", sct, "code", id(n)},
+			{"CodeSystem/$subsumes", "system", sct, "codeA", id(5), "codeB", id(n)},
+		} {
+			status, o := w.get(x[0], x[1:]...)
+			switch text := fmt.Sprint(o); {
+			case status == 200 && (strings.Contains(text, "valueBoolean:false") || strings.Contains(text, "not-subsumed")):
+				t.Errorf("%q: %s", x, text)
+			case status == 200:
+				yes++
+				if n >= 100 {
+					t.Errorf("%q: %s", x, text)
+				}
+			case status != 422:
+				t.Errorf("%q: %d %s", x, status, text)
+			}
+		}
+	}
+	if yes < 200 {
+		t.Errorf("only %d answers were yes", yes)
+	}
+	w.want("422 incomplete", "ValueSet/$expand", "url", sct+"?fhir_vs", "count", "5")
+	w.want("422 incomplete", "ValueSet/$expand", "url", sct+"?fhir_vs", "filter", "made", "count", "5")
+}
+
 func TestVersions(t *testing.T) {
 	t.Parallel()
 	w := start(t, "")
@@ -333,7 +375,7 @@ func TestVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	const national = sct + "/99999991000109"
-	w.load("snomed", dir, source.Options{Version: national + "/version/20260301"})
+	w.load("snomed", dir, source.Options{Complete: true, Version: national + "/version/20260301"})
 	ask("422 incomplete")
 	ask("yes", "version", later)
 	choose(sct, sct+"/900000000000207008")
@@ -344,7 +386,7 @@ func TestVersions(t *testing.T) {
 	for _, v := range []string{"2.9", "2.10"} {
 		f := filepath.Join(t.TempDir(), "x.csv")
 		_ = os.WriteFile(f, []byte("c\nsame\nv"+v+"\n"), 0o600)
-		w.load("csv", f, source.Options{URL: "http://example.org/v", Version: v, CSV: source.CSV{Code: "c", Complete: true}})
+		w.load("csv", f, source.Options{URL: "http://example.org/v", Version: v, Complete: true, CSV: source.CSV{Code: "c"}})
 	}
 	if o := w.want("yes", codeSystemValidate, "url", "http://example.org/v", "code", "same"); parameter(o, "version") != "2.10" {
 		t.Errorf("2.9 counts as newer than 2.10: %v", o)
@@ -603,7 +645,7 @@ func TestNeverWrongWhileLoadingAndRemoving(t *testing.T) {
 		})
 	}
 	for range 6 {
-		id := w.load("snomed", dir, source.Options{}).Load
+		id := w.load("snomed", dir, source.Options{Complete: true}).Load
 		time.Sleep(50 * time.Millisecond)
 		if ok, err := load.Remove(t.Context(), w.db, id); !ok || err != nil {
 			t.Error(ok, err)

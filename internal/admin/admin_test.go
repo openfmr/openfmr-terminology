@@ -251,6 +251,11 @@ func TestPages(t *testing.T) {
 	w.has(s, b, 200, "answers</b>", `value="`+edition+`" selected`)
 	all, _ = store.Versions(t.Context(), w.s.DB)
 	s, b = w.post("/search", "version", fmt.Sprint(all[len(all)-1].ID), "text", sample.ID(48, "10"))
+	w.has(s, b, 200, "not all codes") // it is too small to be a complete edition
+	if _, err := w.s.DB.Exec(t.Context(), "UPDATE version SET content = 'complete'"); err != nil {
+		t.Fatal(err)
+	}
+	s, b = w.post("/search", "version", fmt.Sprint(all[len(all)-1].ID), "text", sample.ID(48, "10"))
 	w.has(s, b, 200, "1 found", sample.ID(48, "10"), "<small>es</small>")
 	if text := w.logs.String(); strings.Contains(text, "ERROR") || strings.Contains(text, sample.ID(48, "10")) {
 		t.Errorf("the log: %s", text)

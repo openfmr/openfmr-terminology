@@ -87,7 +87,7 @@ func run(concepts, times int) error {
 	if err := size(&before); err != nil {
 		return err
 	}
-	start, load := time.Now(), command("load", "snomed", "-rights-confirmed-by", "Measuring made-up codes", release)
+	start, load := time.Now(), command("load", "snomed", "-complete", "-rights-confirmed-by", "Measuring made-up codes", release)
 	if out, err := load.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}

@@ -51,7 +51,7 @@ var (
 )
 
 var formats = []format{
-	{"snomed", "SNOMED CT", "The zip of a complete edition in the format RF2", ".zip", []field{
+	{"snomed", "SNOMED CT", "The zip of a complete edition in the format RF2. With only a part of SNOMED CT, codes that are not in it are \"not known\"", ".zip", []field{
 		languageField,
 		{"maps", "Code systems of simple maps", "One in each line: the number of the reference set, =, and the address of the code system. You can leave this empty", false, func(o *source.Options, v string) error {
 			for line := range strings.Lines(v) {
@@ -80,7 +80,7 @@ var formats = []format{
 			if v != "yes" {
 				return errors.New("a table is complete or not")
 			}
-			o.CSV.Complete = true
+			o.Complete = true
 			return nil
 		}},
 	}},
