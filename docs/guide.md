@@ -80,11 +80,37 @@ openfmr-terminology default http://snomed.info/sct http://snomed.info/sct/900000
 They come from the FHIR packages that you load. These also work without loading anything but the code system:
 
 - `http://snomed.info/sct?fhir_vs`, `…?fhir_vs=isa/CODE`, `…?fhir_vs=refset` and `…?fhir_vs=refset/CODE`, also with an edition or version in front of the `?`
+- `http://snomed.info/sct?fhir_vs=ecl/EXPRESSION`, see [ECL](#ecl)
 - `http://loinc.org/vs`, `http://loinc.org/vs/LL…` for an answer list, and `http://loinc.org/vs/LP…` for everything under a part
 
-Supported filters: `is-a`, `descendent-of`, `is-not-a` and `generalizes`; `parent`, `child` and `ancestor`; `=`, `in`, `not-in` and `exists` on the properties of a code system; and reference sets of SNOMED CT with `in`. Not yet: ECL, `regex`, LOINC parts named by their code, and value sets inside a request.
+Supported filters: `is-a`, `descendent-of`, `is-not-a` and `generalizes`; `parent`, `child` and `ancestor`; `=`, `in`, `not-in` and `exists` on the properties of a code system; reference sets of SNOMED CT with `in`, and ECL with `constraint` and `=`. Not yet: `regex`, LOINC parts named by their code, and value sets inside a request.
 
 `$expand` gives at most 1000 codes at a time. Without `count`, a larger value set is refused with `too-costly`.
+
+## ECL
+
+ECL (Expression Constraint Language) describes sets of SNOMED CT concepts. Encode it in the address twice: once for the address of the value set, and once as a parameter. `curl` does the second one here:
+
+```sh skip
+curl -G http://127.0.0.1:8170/fhir/ValueSet/\$expand --data-urlencode 'url=http://snomed.info/sct?fhir_vs=ecl/%3C%20138875005' -d count=20
+```
+
+| Supported | |
+|---|---|
+| `<` `<<` `<!` `<<!` | Under a concept: all steps, or one step with `!`. Twice the sign includes the concept itself |
+| `>` `>>` `>!` `>>!` | Above it |
+| `^` | Members of a reference set |
+| `*` | Every concept |
+| `AND` or `,`, `OR`, `MINUS` | Different ones need brackets |
+| `X: A = B, C != D` | Concepts in X with these relationships. `!=` asks for a value that is not in D |
+| `X: { A = B, C = D }` | Both in the same relationship group |
+| `\|name\|` and `/* comment */` | Read but not checked |
+
+- **Refused by name, with `422`:** cardinality (`[0..1]`), reverse and dotted attributes, numbers and text, filters and history (`{{ … }}`), top and bottom, `^R`, `|Is a|` as an attribute, and the long form with words such as `descendantOf`.
+- A concept or reference set that is not in the loaded version is also refused. The answer would be a guess.
+- `*` includes concepts that are no longer active. Add `activeOnly=true` to leave them out.
+- `*` as an attribute means every attribute, but not `|Is a|`.
+- A relationship outside of a group (group 0) counts as a group of its own, as SNOMED International's editorial guide says.
 
 ## Search
 

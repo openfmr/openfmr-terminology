@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,9 @@ const (
 )
 
 func splitVersion(url, version string) (string, string) {
+	if strings.Contains(url, eclMark) { // there, | is around the names of concepts
+		return url, version
+	}
 	if u, v, ok := strings.Cut(url, "|"); ok {
 		return u, v
 	}
@@ -105,6 +109,15 @@ func implicit(url string) (*set, error) {
 			one.Filter = []filter{{"concept", "in", value}}
 		case kind == "refset":
 			one.Filter = []filter{{"concept", "is a reference set", ""}}
+		case kind == "ecl":
+			// It is encoded in the address, but some send it as it is.
+			if plain, err := neturl.PathUnescape(value); err == nil {
+				value = plain
+			}
+			if _, err := parseECL(value); err != nil {
+				return nil, err
+			}
+			one.Filter = []filter{{"constraint", "=", value}}
 		default:
 			return nil, unsupported("this kind of SNOMED CT value set is not supported yet")
 		}
@@ -127,6 +140,9 @@ func implicit(url string) (*set, error) {
 
 // builder turns a value set into a condition in SQL on the table concept c, for one version of a code
 // system at a time. $validate-code and $expand both use this condition, so they can't disagree.
+//
+// It names the tables of the load, such as above_l7, and not above. PostgreSQL has numbers about these
+// to choose a fast way, and can answer from the index alone.
 type builder struct {
 	t       *Tx
 	args    []any
@@ -329,6 +345,9 @@ func (b *builder) include(i include, v Version, path []*set) (string, error) {
 func (b *builder) filter(f filter, v Version) (string, error) {
 	b.partial = b.partial || v.Content != "complete"
 	no := unsupported("the value set has a filter that is not supported")
+	if v.URL == snomed && f.Property == "constraint" && f.Op == "=" {
+		return b.ecl(f.Value, v)
+	}
 	concept := f.Property == "concept" || f.Property == "code"
 	// code finds the code in the filter. A set made with a code that is not there can't be understood.
 	code := func() (int32, error) {
@@ -352,26 +371,27 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 		}
 		return strings.NewReplacer("LOAD", fmt.Sprint(v.LoadID), "CODE", fmt.Sprint(id)).Replace(format), nil
 	}
-	const under = "EXISTS (SELECT FROM above a WHERE a.load_id = LOAD AND a.ancestor = CODE AND a.concept = c.id)"
+	// Each code is also under itself in this table.
+	const under = "EXISTS (SELECT FROM above_lLOAD a WHERE a.ancestor = CODE AND a.concept = c.id)"
 	switch {
 	case concept && f.Op == "is-a":
-		return tree("(c.id = CODE OR " + under + ")")
+		return tree(under)
 	case concept && f.Op == "descendent-of":
 		return tree("(c.id <> CODE AND " + under + ")")
 	case concept && f.Op == "is-not-a":
-		return tree("NOT (c.id = CODE OR " + under + ")")
+		return tree("NOT " + under)
 	case concept && f.Op == "generalizes":
-		return tree("(c.id = CODE OR EXISTS (SELECT FROM above a WHERE a.load_id = LOAD AND a.concept = CODE AND a.ancestor = c.id))")
+		return tree("EXISTS (SELECT FROM above_lLOAD a WHERE a.concept = CODE AND a.ancestor = c.id)")
 	case f.Property == "ancestor" && f.Op == "=":
-		return tree(under)
+		return tree("(c.id <> CODE AND " + under + ")")
 	case f.Property == "parent" && f.Op == "=":
-		return tree("EXISTS (SELECT FROM parent p WHERE p.load_id = LOAD AND p.parent = CODE AND p.child = c.id)")
+		return tree("EXISTS (SELECT FROM parent_lLOAD p WHERE p.parent = CODE AND p.child = c.id)")
 	case f.Property == "child" && f.Op == "=":
-		return tree("EXISTS (SELECT FROM parent p WHERE p.load_id = LOAD AND p.child = CODE AND p.parent = c.id)")
+		return tree("EXISTS (SELECT FROM parent_lLOAD p WHERE p.child = CODE AND p.parent = c.id)")
 	case concept && f.Op == "=":
 		return "c.code = " + b.arg(f.Value), nil
 	case concept && f.Op == "is a reference set":
-		return fmt.Sprintf("EXISTS (SELECT FROM member m WHERE m.load_id = %d AND m.refset = c.id)", v.LoadID), nil
+		return fmt.Sprintf("EXISTS (SELECT FROM member_l%d m WHERE m.refset = c.id)", v.LoadID), nil
 	case concept && f.Op == "in" && v.URL == snomed:
 		id, err := code()
 		if err != nil {
@@ -384,13 +404,13 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 		if !any {
 			return "", notKnown("the value set uses a reference set that has no members in the loaded release")
 		}
-		return fmt.Sprintf("EXISTS (SELECT FROM member m WHERE m.load_id = %d AND m.refset = %d AND m.concept = c.id)", v.LoadID, id), nil
+		return fmt.Sprintf("EXISTS (SELECT FROM member_l%d m WHERE m.refset = %d AND m.concept = c.id)", v.LoadID, id), nil
 	case concept && f.Op == "answers":
 		id, err := code()
 		if err != nil {
 			return "", err
 		}
-		const answers = "SELECT FROM property p WHERE p.load_id = %d AND p.concept = %d AND p.code = 'answer'"
+		const answers = "SELECT FROM property_l%d p WHERE p.concept = %d AND p.code = 'answer'"
 		var any bool
 		if err := b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT EXISTS ("+answers+")", v.LoadID, id)).Scan(&any); err != nil {
 			return "", err
@@ -408,7 +428,7 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	case v.URL == loinc && strings.Contains(","+strings.ToUpper(f.Value), ",LP"):
 		return "", unsupported("the value set names a LOINC part by its code, which is not supported yet")
 	}
-	has := fmt.Sprintf("EXISTS (SELECT FROM property p WHERE p.load_id = %d AND p.concept = c.id AND p.code = %s", v.LoadID, b.arg(f.Property))
+	has := fmt.Sprintf("EXISTS (SELECT FROM property_l%d p WHERE p.concept = c.id AND p.code = %s", v.LoadID, b.arg(f.Property))
 	switch f.Op {
 	case "=":
 		return has + " AND p.value = " + b.arg(f.Value) + ")", nil
@@ -507,7 +527,7 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		sql := fmt.Sprintf("SELECT EXISTS (SELECT FROM concept c WHERE c.load_id = %d AND c.id = %d AND %s)", v.LoadID, c.ID, condition)
+		sql := fmt.Sprintf("SELECT EXISTS (SELECT FROM concept_l%d c WHERE c.id = %d AND %s)", v.LoadID, c.ID, condition)
 		var yes bool
 		if err := t.tx.QueryRow(t.ctx, sql, q.args...).Scan(&yes); err != nil {
 			return Result{}, err
@@ -610,7 +630,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 			}
 			length = "m.length"
 		}
-		from = append(from, fmt.Sprintf("SELECT %d AS n, %s AS length, c.id, c.code, c.display, c.inactive, c.abstract FROM concept c%s WHERE c.load_id = %d AND c.version_id = %d AND NOT c.place AND %s", i, length, found, v.LoadID, v.ID, condition))
+		from = append(from, fmt.Sprintf("SELECT %d AS n, %s AS length, c.id, c.code, c.display, c.inactive, c.abstract FROM concept_l%d c%s WHERE c.version_id = %d AND NOT c.place AND %s", i, length, v.LoadID, found, v.ID, condition))
 		page.Versions = append(page.Versions, v)
 		page.Open = page.Open || len(v.Unsure) > 0
 	}
@@ -669,7 +689,7 @@ var Common = 200_000
 // search returns the join that finds names. Its m.length is the length of the shortest name that matches.
 func (b *builder) search(v Version, query, typed string) (string, error) {
 	var common bool
-	err := b.t.tx.QueryRow(b.t.ctx, "SELECT count(*) >= $3 FROM (SELECT FROM search WHERE load_id = $1 AND words @@ $2::text::tsquery LIMIT $3) x", v.LoadID, query, Common).Scan(&common)
+	err := b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT count(*) >= $2 FROM (SELECT FROM search_l%d WHERE words @@ $1::text::tsquery LIMIT $2) x", v.LoadID), query, Common).Scan(&common)
 	if err != nil {
 		return "", err
 	}
@@ -677,12 +697,12 @@ func (b *builder) search(v Version, query, typed string) (string, error) {
 	if common {
 		// Look at the names of each code of the value set. Collecting all names with a common word first
 		// takes seconds, even if the value set is small. OFFSET 0 keeps PostgreSQL from doing it twice.
-		return fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE (SELECT min(s.length) FROM search s
-			WHERE s.load_id = %[1]d AND s.concept = c.id AND s.words @@ %[2]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code), nil
+		return fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE (SELECT min(s.length) FROM search_l%[1]d s
+			WHERE s.concept = c.id AND s.words @@ %[2]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code), nil
 	}
 	return fmt.Sprintf(` JOIN (SELECT concept, min(length) AS length FROM (
-		SELECT concept, length FROM search WHERE load_id = %[1]d AND words @@ %[3]s
-		UNION ALL SELECT id, 0 FROM concept WHERE load_id = %[1]d AND version_id = %[2]d AND code = %[4]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code), nil
+		SELECT concept, length FROM search_l%[1]d WHERE words @@ %[3]s
+		UNION ALL SELECT id, 0 FROM concept_l%[1]d WHERE version_id = %[2]d AND code = %[4]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code), nil
 }
 
 // describe adds what the codes of a page are called, and their URIs.

@@ -85,6 +85,8 @@ func OpenToRead(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	c.ConnConfig.RuntimeParams["statement_timeout"] = "3000"
 	// With the 4 MB that PostgreSQL starts with, listing a value set with 300,000 codes takes twice as long.
 	c.ConnConfig.RuntimeParams["work_mem"] = "32MB"
+	// Some builds of PostgreSQL compile a long question before they answer it. These are too short for that.
+	c.ConnConfig.RuntimeParams["jit"] = "off"
 	c.ConnConfig.ConnectTimeout = 2 * time.Second
 	// Each value set makes questions of its own, so keeping their plans would only use memory.
 	c.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe

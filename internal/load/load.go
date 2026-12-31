@@ -228,12 +228,26 @@ func (l *loader) report(conn *pgxpool.Conn, fn func(Progress)) {
 }
 
 func (l *loader) run(read func() error) (pairs int, err error) {
-	for _, t := range tables {
-		part := partition(t.name, l.id)
-		// With the CHECK, PostgreSQL need not read the table again when it becomes a partition.
-		if _, err := l.db.Exec(l.ctx, fmt.Sprintf("CREATE TABLE %s (LIKE %s INCLUDING CONSTRAINTS, CONSTRAINT only_this_load CHECK (load_id = %d))", part, t.name, l.id)); err != nil {
-			return 0, err
+	// PostgreSQL can still carry out a statement that was canceled here. So the tables are made only while
+	// the load is running, and undo has to wait for them. Otherwise they could appear after it cleaned up.
+	err = pgx.BeginFunc(l.ctx, l.db, func(tx pgx.Tx) error {
+		var running bool
+		if err := tx.QueryRow(l.ctx, "SELECT state = 'running' FROM load WHERE id = $1 FOR SHARE", l.id).Scan(&running); err != nil {
+			return err
 		}
+		if !running {
+			return ErrStopped
+		}
+		for _, t := range tables {
+			// With the CHECK, PostgreSQL need not read the table again when it becomes a partition.
+			if _, err := tx.Exec(l.ctx, fmt.Sprintf("CREATE TABLE %s (LIKE %s INCLUDING CONSTRAINTS, CONSTRAINT only_this_load CHECK (load_id = %d))", partition(t.name, l.id), t.name, l.id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	if err := read(); err != nil {
 		return 0, err
@@ -304,7 +318,10 @@ func (l *loader) hierarchy() (int, error) {
 		}
 	}
 	for code := range int32(len(l.names)) {
-		var err error
+		err := l.put(tableAbove, l.id, code, code) // see migration 0004
+		if err != nil {
+			return 0, err
+		}
 		c.Above(code, func(a int32) bool {
 			err = l.put(tableAbove, l.id, a, code)
 			l.done.Add(1)

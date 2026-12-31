@@ -23,6 +23,7 @@ A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR en
 | `internal/archive` | Opens zip, tgz and folders, with limits |
 | `internal/source` | Reads each publisher's format |
 | `internal/words` | Splits names into words for searching |
+| `internal/ecl` | Reads ECL expressions, and names what it does not support |
 | `internal/graph` | Works out what is under what |
 | `internal/load` | Saves a release, all or nothing. Finds loads that crashed |
 | `internal/store` | Lists what is loaded, for the commands |

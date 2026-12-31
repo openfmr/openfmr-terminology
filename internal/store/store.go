@@ -65,8 +65,8 @@ func Find(ctx context.Context, db *pgxpool.Pool, url, code string) ([]Concept, e
 	rows, err := db.Query(ctx, `
 		SELECT v.version, c.display, c.inactive, c.abstract, c.place,
 			(SELECT count(*)::int FROM parent p WHERE p.load_id = v.load_id AND p.child = c.id),
-			(SELECT count(*)::int FROM above a WHERE a.load_id = v.load_id AND a.concept = c.id),
-			(SELECT count(*)::int FROM above a WHERE a.load_id = v.load_id AND a.ancestor = c.id),
+			(SELECT count(*)::int FROM above a WHERE a.load_id = v.load_id AND a.concept = c.id AND a.ancestor <> c.id),
+			(SELECT count(*)::int FROM above a WHERE a.load_id = v.load_id AND a.ancestor = c.id AND a.concept <> c.id),
 			ARRAY(SELECT concat_ws(' ', nullif(n.language, ''), n.value) FROM name n WHERE n.load_id = v.load_id AND n.concept = c.id ORDER BY 1 LIMIT 50)
 		FROM version v JOIN concept c ON c.load_id = v.load_id AND c.version_id = v.id
 		WHERE v.url = $1 AND c.code = $2 ORDER BY v.version`, url, code)

@@ -424,7 +424,7 @@ func TestValueSets(t *testing.T) {
 		{"no", sct + "?fhir_vs=isa/138875005", sample.ID(49, "10")}, // inactive codes are under nothing
 		{"yes", sct + "?fhir_vs=refset/" + refset, sample.ID(20, "10")}, {"no", sct + "?fhir_vs=refset/" + refset, sample.ID(21, "10")},
 		{"422 incomplete", sct + "?fhir_vs=refset/" + member, member}, {"yes", sct + "?fhir_vs=refset", refset},
-		{"422 not-supported", sct + "?fhir_vs=ecl/%3C138875005", member}, {"404 not-found", sct + "?other", member},
+		{"yes", sct + "?fhir_vs=ecl/%3C138875005", member}, {"404 not-found", sct + "?other", member},
 		{"yes", first + "?fhir_vs", member}, {"422 incomplete", later + "?fhir_vs", member},
 	} {
 		w.want(x[0], setValidate, "url", x[1], "system", sct, "code", x[2])

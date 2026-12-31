@@ -92,13 +92,13 @@ func TestSNOMED(t *testing.T) {
 			WITH RECURSIVE slow (concept, ancestor) AS (
 				SELECT child, parent FROM parent WHERE load_id = $1
 				UNION SELECT s.concept, p.parent FROM slow s JOIN parent p ON p.load_id = $1 AND p.child = s.ancestor),
-			fast AS (SELECT concept, ancestor FROM above WHERE load_id = $1),
+			fast AS (SELECT concept, ancestor FROM above WHERE load_id = $1 AND ancestor <> concept),
 			clean AS (SELECT * FROM slow WHERE concept <> ancestor)
 			SELECT ((SELECT count(*) FROM (TABLE clean EXCEPT TABLE fast) x) + (SELECT count(*) FROM (TABLE fast EXCEPT TABLE clean) x))::int`, r.Load)
 		if wrong != 0 {
 			t.Errorf("load %d: %d pairs are wrong", r.Load, wrong)
 		}
-		if n := value[int](t, db, "SELECT count(*)::int FROM above WHERE load_id = $1", r.Load); n != r.Pairs || n < 3000 {
+		if n := value[int](t, db, "SELECT (count(*) - (SELECT count(*) FROM concept WHERE load_id = $1))::int FROM above WHERE load_id = $1", r.Load); n != r.Pairs || n < 3000 {
 			t.Errorf("%d pairs, but the result says %d", n, r.Pairs)
 		}
 	}
@@ -299,6 +299,24 @@ func TestStopAndCrash(t *testing.T) {
 	r, err = runWith(ctx, t, db, "snomed", next, source.Options{}, nil)
 	if !errors.Is(err, ErrStopped) || value[string](t, db, "SELECT state FROM load WHERE id = $1", r.Load) != "stopped" || leftovers(t, db, r.Load) != 0 {
 		t.Errorf("not stopped cleanly: %v", err)
+	}
+
+	// Also in the first moments, when a table can be on its way.
+	var loads []int32
+	for i := range 60 {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Duration(i)*time.Millisecond/2, cancel)
+		r, err := runWith(ctx, t, db, "snomed", next, source.Options{}, nil)
+		if err == nil {
+			t.Error("not stopped")
+		}
+		loads = append(loads, r.Load)
+	}
+	time.Sleep(200 * time.Millisecond)
+	for _, id := range loads {
+		if n := leftovers(t, db, id); id != 0 && n != 0 {
+			t.Errorf("load %d was stopped, but %d tables were left", id, n)
+		}
 	}
 
 	// A crash leaves a running load whose lock nobody has. One that is alive is left alone.
