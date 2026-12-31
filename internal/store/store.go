@@ -75,3 +75,26 @@ func Find(ctx context.Context, db *pgxpool.Pool, url, code string) ([]Concept, e
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Concept])
 }
+
+// SetDefault chooses the version that answers when none is named.
+func SetDefault(ctx context.Context, db *pgxpool.Pool, url, version string) error {
+	_, err := db.Exec(ctx, "INSERT INTO default_version (url, version) VALUES ($1, $2) ON CONFLICT (url) DO UPDATE SET version = $2", url, version)
+	return err
+}
+
+// ForgetDefault undoes SetDefault.
+func ForgetDefault(ctx context.Context, db *pgxpool.Pool, url string) error {
+	_, err := db.Exec(ctx, "DELETE FROM default_version WHERE url = $1", url)
+	return err
+}
+
+// Defaults returns the chosen version of each code system.
+func Defaults(ctx context.Context, db *pgxpool.Pool) (map[string]string, error) {
+	rows, err := db.Query(ctx, "SELECT url, version FROM default_version")
+	if err != nil {
+		return nil, err
+	}
+	all, url, version := map[string]string{}, "", ""
+	_, err = pgx.ForEachRow(rows, []any{&url, &version}, func() error { all[url] = version; return nil })
+	return all, err
+}

@@ -2,7 +2,9 @@
 
 A terminology server for FHIR R4, in one Go program with PostgreSQL. It is meant to hold complete code systems, such as SNOMED CT, LOINC and ICD, and to answer questions about them.
 
-**It is at its start.** Today it loads code systems. It does not answer FHIR requests yet, and has no web address. See [what is next](docs/plan.md).
+**It is at its start.** It loads code systems, says whether codes are right, and lists value sets. It has no search by words, no maps and no admin page yet. See [what is next](docs/plan.md).
+
+It never says that a code is wrong unless it has all codes of that version and fully understood the question. Otherwise it says that nobody knows, and why.
 
 It contains no code system. You get the files from their publishers, and **you must check that their terms allow your use**.
 
@@ -20,6 +22,17 @@ bin/openfmr-terminology load snomed -rights-confirmed-by "Your name" data/sample
 bin/openfmr-terminology list
 bin/openfmr-terminology show http://snomed.info/sct 49999999102
 ```
+
+Then start the server, and ask it in another terminal:
+
+```sh
+bin/openfmr-terminology serve &
+sleep 2
+curl 'http://127.0.0.1:8170/fhir/CodeSystem/$validate-code?url=http://snomed.info/sct&code=49999999102'
+curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=isa/49999999102&count=5'
+```
+
+**[The guide](docs/guide.md)** says how to connect the OpenFMR engine, what is answered, and what is not.
 
 While a load runs, `loads` in another terminal shows how far it is, and `stop` with its number stops it.
 
@@ -47,6 +60,6 @@ What was tested: ICD-11 with WHO's complete English file for 2026-01. The other 
 
 ## Work on it
 
-`scripts/test.sh` runs all tests on PostgreSQL 16 and 18, with Docker. Read [AGENTS.md](AGENTS.md) first.
+`scripts/test.sh` runs all tests on PostgreSQL 16 and 18, with Docker. `scripts/test-engine.sh` runs the real OpenFMR engine against this server. Read [AGENTS.md](AGENTS.md) first.
 
 Licence: [Apache 2.0](LICENSE)

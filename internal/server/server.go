@@ -1,0 +1,198 @@
+// Package server answers FHIR R4 requests about codes.
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/openfmr/openfmr-terminology/internal/answer"
+)
+
+const (
+	contentType = "application/fhir+json; charset=utf-8"
+	maxBody     = 1 << 20
+)
+
+// Timeout is how long an answer may take. The OpenFMR engine waits 5 seconds, and then asks nothing
+// for a while, so a clear "too costly" must come before that.
+var Timeout = 3500 * time.Millisecond
+
+// Server answers requests.
+type Server struct {
+	DB    *pgxpool.Pool
+	Log   *slog.Logger
+	Token string // "" lets everyone read
+	// Release is the version of this program.
+	Release string
+	started time.Time
+}
+
+type handler func(t *answer.Tx, p params) (any, error)
+
+// Handler returns the handler for all addresses.
+func (s *Server) Handler() http.Handler {
+	s.started = time.Now()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if s.DB.Ping(ctx) != nil {
+			http.Error(w, "the database does not answer", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("GET /fhir/metadata", s.metadata)
+	for path, h := range map[string]handler{
+		"/fhir/CodeSystem/$validate-code": validateCode,
+		"/fhir/CodeSystem/$subsumes":      subsumes,
+		"/fhir/ValueSet/$validate-code":   validateInSet,
+		"/fhir/ValueSet/$expand":          expand,
+	} {
+		mux.Handle("GET "+path, s.answer(h))
+		mux.Handle("POST "+path, s.answer(h))
+	}
+	mux.Handle("GET /fhir/CodeSystem", s.answer(searchCodeSystems))
+	mux.Handle("GET /fhir/ValueSet", s.answer(searchValueSets))
+	mux.Handle("GET /fhir/CodeSystem/{id}", s.answer(readCodeSystem))
+	mux.Handle("GET /fhir/ValueSet/{id}", s.answer(readValueSet))
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		s.problem(w, &answer.Problem{Status: 404, Code: "not-supported", Text: "this server does not answer this address or method; see /fhir/metadata"})
+	})
+	return s.watch(mux)
+}
+
+type recorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *recorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = 200
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+// watch logs requests, by the pattern of the address and never the address itself. A code can say
+// something about a patient.
+func (s *Server) watch(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, rec := time.Now(), &recorder{ResponseWriter: w}
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		h.Set("Referrer-Policy", "no-referrer")
+		defer func() {
+			if v := recover(); v != nil {
+				// Not v itself, which could have a part of the request.
+				s.Log.Error("the program has a mistake", "route", r.Pattern)
+				if rec.status == 0 {
+					s.problem(rec, &answer.Problem{Status: 500, Code: "exception", Text: "the server has a mistake"})
+				}
+			}
+			if r.Pattern != "GET /healthz" && r.Pattern != "GET /readyz" {
+				s.Log.Info("request", "route", r.Pattern, "status", rec.status, "ms", time.Since(start).Milliseconds())
+			}
+		}()
+		next.ServeHTTP(rec, r)
+	})
+}
+
+func (s *Server) allowed(r *http.Request) bool {
+	if s.Token == "" {
+		return true
+	}
+	kind, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	a, b := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(s.Token))
+	return strings.EqualFold(kind, "Bearer") && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+func (s *Server) answer(h handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowed(r) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			s.problem(w, &answer.Problem{Status: 401, Code: "login", Text: "a valid token is needed"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), Timeout)
+		defer cancel()
+		p, err := read(w, r)
+		if err == nil {
+			err = p.format(r)
+		}
+		var result any
+		if err == nil {
+			err = answer.In(ctx, s.DB, func(t *answer.Tx) error {
+				var err error
+				if result, err = h(t, p); err == nil {
+					err = p.unused()
+				}
+				return err
+			})
+		}
+		if err != nil {
+			s.failed(w, r, err)
+			return
+		}
+		write(w, 200, result)
+	})
+}
+
+func (s *Server) failed(w http.ResponseWriter, r *http.Request, err error) {
+	var p *answer.Problem
+	var e *pgconn.PgError
+	switch {
+	case errors.As(err, &p):
+	case r.Context().Err() != nil:
+		p = &answer.Problem{Status: 422, Code: "timeout", Text: "the caller left"}
+	case answer.TooSlow(err):
+		p = &answer.Problem{Status: 422, Code: "too-costly", Text: "the answer would take too long"}
+	case errors.As(err, &e):
+		// Only the code: the message can have values.
+		s.Log.Error("the database reported an error", "route", r.Pattern, "code", e.Code)
+		p = &answer.Problem{Status: 500, Code: "exception", Text: "the database reported an error"}
+		if strings.HasPrefix(e.Code, "57") || strings.HasPrefix(e.Code, "53") {
+			p.Status, p.Code = 503, "transient"
+		}
+	default:
+		s.Log.Error("the database does not answer", "route", r.Pattern)
+		p = &answer.Problem{Status: 503, Code: "transient", Text: "the database does not answer"}
+	}
+	s.problem(w, p)
+}
+
+func (s *Server) problem(w http.ResponseWriter, p *answer.Problem) {
+	write(w, p.Status, object{"resourceType": "OperationOutcome", "issue": []object{{"severity": "error", "code": p.Code, "diagnostics": p.Text}}})
+}
+
+type object = map[string]any
+
+func write(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}

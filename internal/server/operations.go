@@ -1,0 +1,413 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/openfmr/openfmr-terminology/internal/answer"
+)
+
+func parameters(list ...object) object {
+	return object{"resourceType": "Parameters", "parameter": list}
+}
+
+// about makes the answer of $validate-code.
+func about(t *answer.Tx, r answer.Result, c coding, abstract, asked bool) (object, error) {
+	message := r.Why
+	if r.Yes && r.Concept.Abstract && asked && !abstract {
+		r.Yes, message = false, "this code only groups others"
+	}
+	list := []object{{"name": "result", "valueBoolean": r.Yes}}
+	if r.Yes {
+		if c.Display != "" {
+			// A wrong name does not make the code wrong, and it can be right in a translation that is not
+			// loaded. So this is said, but the result stays.
+			same, err := t.HasName(r, c.Display)
+			if err != nil {
+				return nil, err
+			}
+			if !same {
+				message = "the code is right, but the display is not one of its loaded names"
+			}
+		}
+		list = append(list, object{"name": "code", "valueCode": r.Concept.Code}, object{"name": "system", "valueUri": r.Version.URL})
+		if r.Concept.Display != "" {
+			list = append(list, object{"name": "display", "valueString": r.Concept.Display})
+		}
+		if r.Concept.Inactive {
+			list = append(list, object{"name": "inactive", "valueBoolean": true})
+		}
+	}
+	if r.Version.Version != "" {
+		list = append(list, object{"name": "version", "valueString": r.Version.Version})
+	}
+	if message != "" {
+		list = append(list, object{"name": "message", "valueString": message})
+	}
+	return parameters(list...), nil
+}
+
+// oneOf answers for a list of codes, of which one is enough. "No" needs a "no" for each of them.
+func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Result, error)) (object, error) {
+	abstract, asked, err := p.boolean("abstract")
+	if err != nil {
+		return nil, err
+	}
+	var no object
+	var doubt error
+	for _, c := range codes {
+		r, err := ask(c)
+		var problem *answer.Problem
+		if errors.As(err, &problem) {
+			doubt = err
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		o, err := about(t, r, c, abstract, asked)
+		if err != nil {
+			return nil, err
+		}
+		if o["parameter"].([]object)[0]["valueBoolean"] == true {
+			return o, nil
+		}
+		no = o
+	}
+	if doubt != nil {
+		return nil, doubt
+	}
+	return no, nil
+}
+
+func validateCode(t *answer.Tx, p params) (any, error) {
+	var address, version string
+	if err := p.all(map[string]*string{"url": &address, "version": &version}); err != nil {
+		return nil, err
+	}
+	codes, err := p.theCodes(address, version)
+	if err != nil {
+		return nil, err
+	}
+	return oneOf(t, p, codes, func(c coding) (answer.Result, error) {
+		if c.System == "" {
+			c.System = address
+		}
+		if c.System == "" {
+			return answer.Result{}, bad("name the code system with url")
+		}
+		if address != "" && c.System != address {
+			return answer.Result{Why: "the code is from another code system"}, nil
+		}
+		return t.Exists(c.System, c.Version, c.Code)
+	})
+}
+
+func validateInSet(t *answer.Tx, p params) (any, error) {
+	var address, version, system, systemVersion string
+	if err := p.all(map[string]*string{"url": &address, "valueSetVersion": &version, "system": &system, "systemVersion": &systemVersion}); err != nil {
+		return nil, err
+	}
+	if address == "" {
+		return nil, bad("name the value set with url")
+	}
+	codes, err := p.theCodes(system, systemVersion)
+	if err != nil {
+		return nil, err
+	}
+	return oneOf(t, p, codes, func(c coding) (answer.Result, error) {
+		return t.Member(address, version, c.System, c.Version, c.Code)
+	})
+}
+
+func subsumes(t *answer.Tx, p params) (any, error) {
+	var system, version, a, b string
+	if err := p.all(map[string]*string{"system": &system, "version": &version, "codeA": &a, "codeB": &b}); err != nil {
+		return nil, err
+	}
+	p.used["codingA"], p.used["codingB"] = true, true
+	if x, y := p.codings["codingA"], p.codings["codingB"]; len(x) == 1 && len(y) == 1 && a == "" && b == "" {
+		if x[0].System != y[0].System || x[0].Version != y[0].Version || system != "" && system != x[0].System {
+			return nil, bad("both codes must be from the same version of one code system")
+		}
+		system, a, b = x[0].System, x[0].Code, y[0].Code
+		if version == "" {
+			version = x[0].Version
+		}
+	} else if len(x)+len(y) > 0 {
+		return nil, bad("give either codeA and codeB, or codingA and codingB")
+	}
+	if system == "" || a == "" || b == "" {
+		return nil, bad("system and two codes are needed")
+	}
+	outcome, err := t.Subsumes(system, version, a, b)
+	if err != nil {
+		return nil, err
+	}
+	return parameters(object{"name": "outcome", "valueCode": outcome}), nil
+}
+
+func expand(t *answer.Tx, p params) (any, error) {
+	var address, version string
+	if err := p.all(map[string]*string{"url": &address, "valueSetVersion": &version}); err != nil {
+		return nil, err
+	}
+	if address == "" {
+		return nil, bad("name the value set with url")
+	}
+	active, _, err := p.boolean("activeOnly")
+	if err != nil {
+		return nil, err
+	}
+	count, err := p.number("count", -1)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := p.number("offset", 0)
+	if err != nil {
+		return nil, err
+	}
+	page, err := t.Expand(address, version, offset, count, active)
+	if err != nil {
+		return nil, err
+	}
+	codes, used := []object{}, []object{}
+	for _, c := range page.Codes {
+		o := object{"system": c.System, "code": c.Code}
+		if c.Version != "" {
+			o["version"] = c.Version
+		}
+		if c.Display != "" {
+			o["display"] = c.Display
+		}
+		if c.Inactive {
+			o["inactive"] = true
+		}
+		if c.Abstract {
+			o["abstract"] = true
+		}
+		codes = append(codes, o)
+	}
+	for _, v := range page.Versions {
+		used = append(used, object{"name": "version", "valueUri": strings.TrimSuffix(v.URL+"|"+v.Version, "|")})
+	}
+	x := object{"identifier": "urn:uuid:" + uuid(), "timestamp": time.Now().UTC().Format(time.RFC3339), "offset": offset}
+	if page.Total >= 0 {
+		x["total"] = page.Total
+	}
+	if len(codes) > 0 {
+		x["contains"] = codes
+	}
+	if len(used) > 0 {
+		x["parameter"] = used
+	}
+	if page.Open {
+		x["extension"] = []object{{"url": "http://hl7.org/fhir/StructureDefinition/valueset-unclosed", "valueBoolean": true}}
+	}
+	o := object{"resourceType": "ValueSet", "url": page.URL, "status": "active", "expansion": x}
+	if page.Version != "" {
+		o["version"] = page.Version
+	}
+	if page.Title != "" {
+		o["title"] = page.Title
+	}
+	return o, nil
+}
+
+func uuid() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func codeSystem(v answer.Version) object {
+	o := object{"resourceType": "CodeSystem", "id": strconv.Itoa(int(v.ID)), "url": v.URL, "status": "active", "content": v.Content, "count": v.Concepts}
+	for name, text := range map[string]string{"version": v.Version, "title": v.Title, "language": v.Language, "copyright": v.Notice, "hierarchyMeaning": v.Hierarchy} {
+		if text != "" {
+			o[name] = text
+		}
+	}
+	if v.CaseSensitive != nil {
+		o["caseSensitive"] = *v.CaseSensitive
+	}
+	return o
+}
+
+// elements keeps only what _elements asks for. A list of whole value sets can be very large.
+func elements(o object, names string) object {
+	if names == "" {
+		return o
+	}
+	short := object{"meta": object{"tag": []object{{"system": "http://terminology.hl7.org/CodeSystem/v3-ObservationValue", "code": "SUBSETTED"}}}}
+	for name := range strings.SplitSeq(names+",resourceType,id,status,content", ",") {
+		if v, ok := o[name]; ok {
+			short[name] = v
+		}
+	}
+	return short
+}
+
+const maxFound = 100
+
+type query struct {
+	id, url, version, elements string
+	offset, count              int
+}
+
+func (p params) query() (q query, err error) {
+	if err = p.all(map[string]*string{"_id": &q.id, "url": &q.url, "version": &q.version, "_elements": &q.elements}); err != nil {
+		return
+	}
+	if q.offset, err = p.number("_offset", 0); err != nil {
+		return
+	}
+	q.count, err = p.number("_count", 20)
+	q.count = min(q.count, maxFound)
+	return
+}
+
+func (p params) bundle(typ string, q query, found []object, more bool) object {
+	entries := []object{}
+	for _, o := range found {
+		e := object{"resource": elements(o, q.elements), "search": object{"mode": "match"}}
+		entries = append(entries, e)
+	}
+	self := url.Values{}
+	for name, v := range p.values {
+		self[name] = v
+	}
+	links := []object{{"relation": "self", "url": link(typ, self)}}
+	if more && q.count > 0 {
+		self.Set("_offset", strconv.Itoa(q.offset+q.count))
+		links = append(links, object{"relation": "next", "url": link(typ, self)})
+	}
+	b := object{"resourceType": "Bundle", "type": "searchset", "link": links}
+	if len(entries) > 0 {
+		b["entry"] = entries
+	}
+	return b
+}
+
+func link(typ string, v url.Values) string {
+	if len(v) == 0 {
+		return typ
+	}
+	return typ + "?" + v.Encode()
+}
+
+func searchCodeSystems(t *answer.Tx, p params) (any, error) {
+	q, err := p.query()
+	if err != nil {
+		return nil, err
+	}
+	all, err := t.Versions(q.url)
+	if err != nil {
+		return nil, err
+	}
+	var found []object
+	for _, v := range all {
+		if (q.id == "" || q.id == strconv.Itoa(int(v.ID))) && (q.version == "" || q.version == v.Version) {
+			found = append(found, codeSystem(v))
+		}
+	}
+	from := min(q.offset, len(found))
+	to := min(from+q.count, len(found))
+	b := p.bundle("CodeSystem", q, found[from:to], to < len(found))
+	b["total"] = len(found)
+	return b, nil
+}
+
+func readCodeSystem(t *answer.Tx, p params) (any, error) {
+	all, err := t.Versions("")
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range all {
+		if strconv.Itoa(int(v.ID)) == p.id {
+			return codeSystem(v), nil
+		}
+	}
+	return nil, &answer.Problem{Status: 404, Code: "not-found", Text: "there is no such code system"}
+}
+
+func valueSet(v answer.ValueSet) object {
+	o := object{}
+	for name, raw := range v.Body {
+		o[name] = json.RawMessage(raw)
+	}
+	delete(o, "id")
+	if v.ID != "" {
+		o["id"] = v.ID
+	}
+	return o
+}
+
+func searchValueSets(t *answer.Tx, p params) (any, error) {
+	q, err := p.query()
+	if err != nil {
+		return nil, err
+	}
+	list, more, err := t.ValueSets(q.id, q.url, q.version, q.offset, q.count)
+	if err != nil {
+		return nil, err
+	}
+	var found []object
+	for _, v := range list {
+		found = append(found, valueSet(v))
+	}
+	return p.bundle("ValueSet", q, found, more), nil
+}
+
+func readValueSet(t *answer.Tx, p params) (any, error) {
+	list, _, err := t.ValueSets(p.id, "", "", 0, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, &answer.Problem{Status: 404, Code: "not-found", Text: "there is no such value set"}
+	}
+	return valueSet(list[0]), nil
+}
+
+const guide = "https://github.com/openfmr/openfmr-terminology/blob/main/docs/guide.md"
+
+func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
+	p, err := read(w, r)
+	if err == nil {
+		err = p.format(r)
+	}
+	if err != nil {
+		s.failed(w, r, err)
+		return
+	}
+	software := object{"name": "OpenFMR Terminology", "version": s.Release}
+	date := s.started.UTC().Format(time.RFC3339)
+	if r.URL.Query().Get("mode") == "terminology" {
+		write(w, 200, object{"resourceType": "TerminologyCapabilities", "status": "active", "date": date, "kind": "instance",
+			"software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
+			"expansion":    object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}}},
+			"validateCode": object{"translations": true}})
+		return
+	}
+	operation := func(typ, name string) object {
+		return object{"name": name, "definition": "http://hl7.org/fhir/OperationDefinition/" + typ + "-" + name}
+	}
+	resource := func(typ string, operations ...object) object {
+		return object{"type": typ, "interaction": []object{{"code": "read"}, {"code": "search-type"}},
+			"searchParam": []object{{"name": "url", "type": "uri"}, {"name": "version", "type": "token"}, {"name": "_id", "type": "token"}}, "operation": operations}
+	}
+	write(w, 200, object{"resourceType": "CapabilityStatement", "status": "active", "date": date, "kind": "instance", "fhirVersion": "4.0.1",
+		"format": []string{"application/fhir+json"}, "software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
+		"rest": []object{{"mode": "server", "resource": []object{
+			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "subsumes")),
+			resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),
+		}}}})
+}

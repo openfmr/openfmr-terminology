@@ -1,0 +1,625 @@
+package answer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// set is a ValueSet, as far as it is needed to work out its codes.
+type set struct {
+	URL, Version, Name, Title, Status string
+	Compose                           *struct {
+		Include, Exclude  []include
+		Inactive          *bool
+		LockedDate        string
+		ModifierExtension []json.RawMessage
+	}
+	ModifierExtension []json.RawMessage
+
+	implicit bool // its address says what is in it
+}
+
+type include struct {
+	System, Version   string
+	Concept           []struct{ Code string }
+	Filter            []filter
+	ValueSet          []string
+	ModifierExtension []json.RawMessage
+}
+
+type filter struct{ Property, Op, Value string }
+
+const (
+	maxDepth = 20
+	maxParts = 5000 // of all sets that one question needs
+)
+
+func splitVersion(url, version string) (string, string) {
+	if u, v, ok := strings.Cut(url, "|"); ok {
+		return u, v
+	}
+	return url, version
+}
+
+// findSets finds the loaded versions of a value set, the newest first.
+func (t *Tx) findSets(url, version string) ([]*set, error) {
+	url, version = splitVersion(url, version)
+	key := url + "|" + version
+	if list, ok := t.sets[key]; ok {
+		return list, nil
+	}
+	if s, err := implicit(url); err != nil || s != nil {
+		return []*set{s}, err
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT DISTINCT body FROM resource WHERE type = 'ValueSet' AND md5(url) = md5($1) AND url = $1 AND ($2 = '' OR version = $2)", url, version)
+	if err != nil {
+		return nil, err
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	var list []*set
+	for _, b := range bodies {
+		s := &set{}
+		if json.Unmarshal([]byte(b), s) != nil {
+			return nil, unsupported("the value set is not valid")
+		}
+		list = append(list, s)
+	}
+	if len(list) == 0 {
+		return nil, missing("this value set is not loaded")
+	}
+	slices.SortStableFunc(list, func(a, b *set) int { return compare(b.Version, a.Version) })
+	t.sets[key] = list
+	return list, nil
+}
+
+// implicit makes the value sets that SNOMED CT and LOINC define by an address. It returns nil if the
+// address is not one of these.
+func implicit(url string) (*set, error) {
+	one := include{}
+	switch base, query, ok := strings.Cut(url, "?"); {
+	case ok && (base == snomed || strings.HasPrefix(base, snomed+"/")):
+		one.System = snomed
+		if base != snomed {
+			one.Version = base
+		}
+		what, isSet := strings.CutPrefix(query, "fhir_vs")
+		kind, value, _ := strings.Cut(strings.TrimPrefix(what, "="), "/")
+		switch {
+		case !isSet || what != "" && what[0] != '=':
+			return nil, nil
+		case what == "":
+		case kind == "isa" && value != "":
+			one.Filter = []filter{{"concept", "is-a", value}}
+		case kind == "refset" && value != "":
+			one.Filter = []filter{{"concept", "in", value}}
+		case kind == "refset":
+			one.Filter = []filter{{"concept", "is a reference set", ""}}
+		default:
+			return nil, unsupported("this kind of SNOMED CT value set is not supported yet")
+		}
+	case url == loinc+"/vs":
+		one.System = loinc
+	case strings.HasPrefix(url, loinc+"/vs/LL"):
+		one.System, one.Filter = loinc, []filter{{"concept", "answers", strings.TrimPrefix(url, loinc+"/vs/")}}
+	case strings.HasPrefix(url, loinc+"/vs/LP"):
+		one.System, one.Filter = loinc, []filter{{"concept", "is-a", strings.TrimPrefix(url, loinc+"/vs/")}}
+	default:
+		return nil, nil
+	}
+	s := &set{URL: url, Status: "active", implicit: true}
+	if err := json.Unmarshal([]byte(`{"include": []}`), &s.Compose); err != nil {
+		return nil, err
+	}
+	s.Compose.Include = []include{one}
+	return s, nil
+}
+
+// builder turns a value set into a condition in SQL on the table concept c, for one version of a code
+// system at a time. $validate-code and $expand both use this condition, so they can't disagree.
+type builder struct {
+	t       *Tx
+	args    []any
+	parts   int
+	partial bool // it needs facts that may be missing, because not all codes are loaded
+}
+
+func (b *builder) arg(v any) string {
+	b.args = append(b.args, v)
+	return "$" + strconv.Itoa(len(b.args))
+}
+
+func (b *builder) check(s *set, path []*set) error {
+	switch {
+	case slices.Contains(path, s):
+		return unsupported("the value set contains itself")
+	case len(path) >= maxDepth:
+		return unsupported("the value sets are nested too deeply")
+	case s.Compose == nil || len(s.Compose.Include) == 0:
+		return unsupported("the value set does not say how its codes are chosen")
+	case s.Compose.LockedDate != "":
+		return unsupported("the value set is locked to a date, which is not supported")
+	case len(s.ModifierExtension)+len(s.Compose.ModifierExtension) > 0:
+		return unsupported("the value set has an extension that changes its meaning")
+	}
+	for _, i := range slices.Concat(s.Compose.Include, s.Compose.Exclude) {
+		if b.parts++; b.parts > maxParts {
+			return unsupported("the value set has too many parts")
+		}
+		if len(i.ModifierExtension) > 0 {
+			return unsupported("the value set has an extension that changes its meaning")
+		}
+		if i.System == "" && (len(i.ValueSet) == 0 || len(i.Concept)+len(i.Filter) > 0) || len(i.Concept) > 0 && len(i.Filter) > 0 {
+			return unsupported("the value set has a part that is not valid")
+		}
+	}
+	return nil
+}
+
+type source struct {
+	version Version
+	named   bool     // the value set names this version
+	listed  []string // codes that the value set names one by one
+}
+
+// sources finds the versions from which a value set takes its codes. With system, only of that one.
+func (b *builder) sources(s *set, system string, path []*set) ([]*source, error) {
+	if err := b.check(s, path); err != nil {
+		return nil, err
+	}
+	var all []*source
+	add := func(x *source) {
+		for _, have := range all {
+			if have.version.ID == x.version.ID {
+				have.named = have.named && x.named
+				have.listed = append(have.listed, x.listed...)
+				return
+			}
+		}
+		all = append(all, x)
+	}
+	for _, i := range s.Compose.Include {
+		if i.System != "" {
+			if system != "" && i.System != system {
+				continue
+			}
+			v, err := b.t.resolve(i.System, i.Version)
+			if err != nil {
+				return nil, needs(err)
+			}
+			x := &source{version: v, named: i.Version != ""}
+			for _, c := range i.Concept {
+				x.listed = append(x.listed, c.Code)
+			}
+			add(x)
+			continue
+		}
+		// Codes must be in all of these sets, so the first one has all that matter.
+		inner, err := b.inner(i.ValueSet[0])
+		if err != nil {
+			return nil, err
+		}
+		more, err := b.sources(inner, system, append(path, s))
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range more {
+			add(x)
+		}
+	}
+	return all, nil
+}
+
+func (b *builder) inner(url string) (*set, error) {
+	list, err := b.t.findSets(url, "")
+	if err != nil {
+		return nil, needs(err)
+	}
+	if len(list) > 1 {
+		return nil, notKnown("the value set uses another one, of which several versions are loaded, and does not say which")
+	}
+	return list[0], nil
+}
+
+// needs says that something is missing that the value set needs. The value set itself is there, so this
+// is not "not found".
+func needs(err error) error {
+	var p *Problem
+	if errors.As(err, &p) && p.Status == 404 {
+		return notKnown("the value set needs something else: " + p.Text)
+	}
+	return err
+}
+
+// set returns the condition for the codes of v that are in s.
+func (b *builder) set(s *set, v Version, path []*set) (string, error) {
+	if err := b.check(s, path); err != nil {
+		return "", err
+	}
+	path = append(path[:len(path):len(path)], s)
+	parts := func(list []include) (string, error) {
+		var any []string
+		for _, i := range list {
+			one, err := b.include(i, v, path)
+			if err != nil {
+				return "", err
+			}
+			if one != "false" {
+				any = append(any, one)
+			}
+		}
+		if len(any) == 0 {
+			return "false", nil
+		}
+		return "(" + strings.Join(any, " OR ") + ")", nil
+	}
+	in, err := parts(s.Compose.Include)
+	if err != nil {
+		return "", err
+	}
+	out, err := parts(s.Compose.Exclude)
+	if err != nil {
+		return "", err
+	}
+	if out != "false" {
+		in = "(" + in + " AND NOT " + out + ")"
+	}
+	if s.Compose.Inactive != nil && !*s.Compose.Inactive {
+		in = "(" + in + " AND NOT c.inactive)"
+	}
+	return in, nil
+}
+
+func (b *builder) include(i include, v Version, path []*set) (string, error) {
+	all := []string{"true"}
+	if i.System != "" {
+		if i.System != v.URL {
+			return "false", nil
+		}
+		from, err := b.t.resolve(i.System, i.Version)
+		if err != nil {
+			return "", needs(err)
+		}
+		if from.ID != v.ID {
+			return "false", nil
+		}
+		if len(i.Concept) > 0 {
+			var codes []string
+			column, change := "c.code", func(s string) string { return s }
+			if v.CaseSensitive == nil || !*v.CaseSensitive {
+				column, change = "lower(c.code)", strings.ToLower
+			}
+			for _, c := range i.Concept {
+				codes = append(codes, change(c.Code))
+			}
+			all = append(all, column+" = ANY("+b.arg(codes)+")")
+		}
+		for _, f := range i.Filter {
+			one, err := b.filter(f, v)
+			if err != nil {
+				return "", err
+			}
+			all = append(all, one)
+		}
+	}
+	for _, url := range i.ValueSet {
+		inner, err := b.inner(url)
+		if err != nil {
+			return "", err
+		}
+		one, err := b.set(inner, v, path)
+		if err != nil {
+			return "", err
+		}
+		all = append(all, one)
+	}
+	return "(" + strings.Join(all, " AND ") + ")", nil
+}
+
+func (b *builder) filter(f filter, v Version) (string, error) {
+	b.partial = b.partial || v.Content != "complete"
+	no := unsupported("the value set has a filter that is not supported")
+	concept := f.Property == "concept" || f.Property == "code"
+	// code finds the code in the filter. A set made with a code that is not there can't be understood.
+	code := func() (int32, error) {
+		c, err := b.t.find(v, "code = $3", f.Value)
+		if err == nil && c == nil {
+			err = notKnown("the value set is made with a code that is not in the loaded version of the code system")
+		}
+		if err != nil {
+			return 0, err
+		}
+		return c.ID, nil
+	}
+	// is-a and the like. EXISTS lets PostgreSQL choose the fast way both for one code and for all.
+	tree := func(format string) (string, error) {
+		if v.Hierarchy != "is-a" {
+			return "", unsupported("the value set needs to know which code is under which, and the files of this code system don't say that")
+		}
+		id, err := code()
+		if err != nil {
+			return "", err
+		}
+		return strings.NewReplacer("LOAD", fmt.Sprint(v.LoadID), "CODE", fmt.Sprint(id)).Replace(format), nil
+	}
+	const under = "EXISTS (SELECT FROM above a WHERE a.load_id = LOAD AND a.ancestor = CODE AND a.concept = c.id)"
+	switch {
+	case concept && f.Op == "is-a":
+		return tree("(c.id = CODE OR " + under + ")")
+	case concept && f.Op == "descendent-of":
+		return tree("(c.id <> CODE AND " + under + ")")
+	case concept && f.Op == "is-not-a":
+		return tree("NOT (c.id = CODE OR " + under + ")")
+	case concept && f.Op == "generalizes":
+		return tree("(c.id = CODE OR EXISTS (SELECT FROM above a WHERE a.load_id = LOAD AND a.concept = CODE AND a.ancestor = c.id))")
+	case f.Property == "ancestor" && f.Op == "=":
+		return tree(under)
+	case f.Property == "parent" && f.Op == "=":
+		return tree("EXISTS (SELECT FROM parent p WHERE p.load_id = LOAD AND p.parent = CODE AND p.child = c.id)")
+	case f.Property == "child" && f.Op == "=":
+		return tree("EXISTS (SELECT FROM parent p WHERE p.load_id = LOAD AND p.child = CODE AND p.parent = c.id)")
+	case concept && f.Op == "=":
+		return "c.code = " + b.arg(f.Value), nil
+	case concept && f.Op == "is a reference set":
+		return fmt.Sprintf("EXISTS (SELECT FROM member m WHERE m.load_id = %d AND m.refset = c.id)", v.LoadID), nil
+	case concept && f.Op == "in" && v.URL == snomed:
+		id, err := code()
+		if err != nil {
+			return "", err
+		}
+		var any bool
+		if err := b.t.tx.QueryRow(b.t.ctx, "SELECT EXISTS (SELECT FROM member WHERE load_id = $1 AND refset = $2)", v.LoadID, id).Scan(&any); err != nil {
+			return "", err
+		}
+		if !any {
+			return "", notKnown("the value set uses a reference set that has no members in the loaded release")
+		}
+		return fmt.Sprintf("EXISTS (SELECT FROM member m WHERE m.load_id = %d AND m.refset = %d AND m.concept = c.id)", v.LoadID, id), nil
+	case concept && f.Op == "answers":
+		id, err := code()
+		if err != nil {
+			return "", err
+		}
+		const answers = "SELECT FROM property p WHERE p.load_id = %d AND p.concept = %d AND p.code = 'answer'"
+		var any bool
+		if err := b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT EXISTS ("+answers+")", v.LoadID, id)).Scan(&any); err != nil {
+			return "", err
+		}
+		if !any {
+			return "", notKnown("the files don't say which answers this list has")
+		}
+		return fmt.Sprintf("EXISTS ("+answers+" AND p.value = c.code)", v.LoadID, id), nil
+	case concept && (f.Op == "in" || f.Op == "not-in"):
+		return b.oneOf("c.code = ANY(", f), nil
+	case f.Property == "inactive" && f.Op == "=" && (f.Value == "true" || f.Value == "false"):
+		return "c.inactive = " + f.Value, nil
+	case concept, !slices.Contains(v.Properties, f.Property):
+		return "", no
+	case v.URL == loinc && strings.Contains(","+strings.ToUpper(f.Value), ",LP"):
+		return "", unsupported("the value set names a LOINC part by its code, which is not supported yet")
+	}
+	has := fmt.Sprintf("EXISTS (SELECT FROM property p WHERE p.load_id = %d AND p.concept = c.id AND p.code = %s", v.LoadID, b.arg(f.Property))
+	switch f.Op {
+	case "=":
+		return has + " AND p.value = " + b.arg(f.Value) + ")", nil
+	case "in":
+		return has + " AND " + b.oneOf("p.value = ANY(", f) + ")", nil
+	case "not-in":
+		f.Op = "in"
+		return "NOT " + has + " AND " + b.oneOf("p.value = ANY(", f) + ")", nil
+	case "exists":
+		switch f.Value {
+		case "true":
+			return has + ")", nil
+		case "false":
+			return "NOT " + has + ")", nil
+		}
+	}
+	return "", no
+}
+
+func (b *builder) oneOf(start string, f filter) string {
+	var list []string
+	for v := range strings.SplitSeq(f.Value, ",") {
+		list = append(list, strings.TrimSpace(v))
+	}
+	s := start + b.arg(list) + ")"
+	if f.Op == "not-in" {
+		s = "NOT " + s
+	}
+	return s
+}
+
+// Member answers whether a code is in a value set.
+func (t *Tx) Member(url, version, system, systemVersion, code string) (Result, error) {
+	if system == "" {
+		return Result{}, invalid("name the code system of the code")
+	}
+	list, err := t.findSets(url, version)
+	if err != nil {
+		return Result{}, err
+	}
+	first, err := t.member(list[0], system, systemVersion, code)
+	if err != nil || first.Yes {
+		return first, err
+	}
+	// A "no" must not depend on which version of the value set was meant.
+	for _, s := range list[1:] {
+		if r, err := t.member(s, system, systemVersion, code); err != nil || r.Yes {
+			var p *Problem
+			if err != nil && !errors.As(err, &p) {
+				return Result{}, err
+			}
+			return Result{}, notKnown("several versions of this value set are loaded, and they may not agree; name the version")
+		}
+	}
+	return first, nil
+}
+
+func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) {
+	b := &builder{t: t}
+	sources, err := b.sources(s, system, nil)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Why: "the value set has no codes from this code system"}
+	var doubt error
+	for _, from := range sources {
+		v := from.version
+		if systemVersion != "" {
+			want, err := t.resolve(system, systemVersion)
+			if err != nil {
+				return Result{}, err
+			}
+			if want.ID != v.ID {
+				doubt = notKnown("the value set uses another version of the code system than the one that was named")
+				continue
+			}
+		}
+		c, err := t.lookup(v, from.named || systemVersion != "", code)
+		var p *Problem
+		if errors.As(err, &p) {
+			doubt = err
+			continue
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		if c == nil {
+			if slices.ContainsFunc(from.listed, func(l string) bool { return strings.EqualFold(l, code) }) {
+				doubt = notKnown("the value set lists this code, but the loaded version of the code system does not have it")
+			}
+			result = Result{Why: "this code does not exist in the code system", Version: v}
+			continue
+		}
+		q := &builder{t: t}
+		condition, err := q.set(s, v, nil)
+		if err != nil {
+			return Result{}, err
+		}
+		sql := fmt.Sprintf("SELECT EXISTS (SELECT FROM concept c WHERE c.load_id = %d AND c.id = %d AND %s)", v.LoadID, c.ID, condition)
+		var yes bool
+		if err := t.tx.QueryRow(t.ctx, sql, q.args...).Scan(&yes); err != nil {
+			return Result{}, err
+		}
+		// With "not", missing facts can also make a wrong "yes".
+		if q.partial {
+			doubt = notKnown("the value set depends on facts about codes, and not all of this code system is loaded")
+			continue
+		}
+		if yes {
+			return Result{Yes: true, Concept: c, Version: v}, nil
+		}
+		why := "this code is not in the value set"
+		if c.Inactive {
+			why += ". It is no longer active, so the code system no longer says what it is under"
+		}
+		result = Result{Why: why, Version: v}
+	}
+	if doubt != nil {
+		return Result{}, doubt
+	}
+	return result, nil
+}
+
+// Page is a part of an expansion.
+type Page struct {
+	URL, Version, Title string
+	Total               int // -1 if counting took too long
+	Codes               []Listed
+	Versions            []Version
+	// Open says that there can be codes that the publisher's files don't list.
+	Open bool
+}
+
+// Listed is a code in an expansion.
+type Listed struct {
+	System, Version    string
+	Code, Display      string
+	Inactive, Abstract bool
+}
+
+// MaxPage is the most codes in one answer.
+const MaxPage = 1000
+
+// Expand lists codes of a value set. Codes that only group others come last. count is -1 if the caller
+// wants all.
+func (t *Tx) Expand(url, version string, offset, count int, activeOnly bool) (Page, error) {
+	list, err := t.findSets(url, version)
+	if err != nil {
+		return Page{}, err
+	}
+	s, b := list[0], &builder{t: t}
+	sources, err := b.sources(s, "", nil)
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{URL: s.URL, Version: s.Version, Title: s.Title, Total: -1}
+	b.parts = 0
+	var from []string
+	for i, x := range sources {
+		v := x.version
+		if v.Content != "complete" {
+			return Page{}, notKnown("not all codes of a code system that the value set uses are loaded, so they can't be listed")
+		}
+		condition, err := b.set(s, v, nil)
+		if err != nil {
+			return Page{}, err
+		}
+		if activeOnly {
+			condition += " AND NOT c.inactive"
+		}
+		from = append(from, fmt.Sprintf("SELECT %d AS n, c.code, c.display, c.inactive, c.abstract FROM concept c WHERE c.load_id = %d AND c.version_id = %d AND NOT c.place AND %s", i, v.LoadID, v.ID, condition))
+		page.Versions = append(page.Versions, v)
+		page.Open = page.Open || len(v.Unsure) > 0
+	}
+	if len(from) == 0 {
+		page.Total = 0
+		return page, nil
+	}
+	all := strings.Join(from, " UNION ALL ")
+	limit := min(count, MaxPage)
+	if count < 0 {
+		limit = MaxPage + 1
+	}
+	rows, err := t.tx.Query(t.ctx, fmt.Sprintf("SELECT n, code, display, inactive, abstract FROM (%s) x ORDER BY abstract, n, code LIMIT %d OFFSET %d", all, limit, offset), b.args...)
+	if err != nil {
+		return Page{}, err
+	}
+	page.Codes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Listed, error) {
+		var n int
+		var l Listed
+		err := r.Scan(&n, &l.Code, &l.Display, &l.Inactive, &l.Abstract)
+		l.System, l.Version = sources[n].version.URL, sources[n].version.Version
+		return l, err
+	})
+	if err != nil {
+		return Page{}, err
+	}
+	if len(page.Codes) > MaxPage {
+		return Page{}, &Problem{422, "too-costly", fmt.Sprintf("the value set has more than %d codes; ask for a part of them with count and offset", MaxPage)}
+	}
+	if len(page.Codes) < limit && (len(page.Codes) > 0 || offset == 0) {
+		page.Total = offset + len(page.Codes)
+		return page, nil
+	}
+	// The number is useful but not needed, so it may not use up the time for the answer.
+	err = pgx.BeginFunc(t.ctx, t.tx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.ctx, "SET LOCAL statement_timeout = '700ms'"); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.ctx, "SELECT count(*)::int FROM ("+all+") x", b.args...).Scan(&page.Total)
+	})
+	if TooSlow(err) && t.ctx.Err() == nil {
+		page.Total, err = -1, nil
+	}
+	return page, err
+}

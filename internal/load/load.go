@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -35,7 +36,7 @@ var tables = []struct {
 	columns []string
 	indexes []string
 }{
-	{"concept", []string{"load_id", "version_id", "id", "code", "display", "inactive", "abstract", "place"}, []string{"UNIQUE (version_id, code)", "UNIQUE (id)"}},
+	{"concept", []string{"load_id", "version_id", "id", "code", "display", "inactive", "abstract", "place"}, []string{"UNIQUE (version_id, code)", "(version_id, lower(code))", "UNIQUE (id)"}},
 	{"name", []string{"load_id", "concept", "language", "kind", "value", "preferred", "acceptable"}, []string{"(concept)"}},
 	{"property", []string{"load_id", "concept", "code", "kind", "value"}, []string{"(concept)"}},
 	{"relation", []string{"load_id", "source", "type", "target", "value", "grp"}, []string{"(source)", "(target, type)"}},
@@ -93,6 +94,7 @@ type version struct {
 	source.System
 	id       int32
 	concepts int
+	has      map[string]bool // the properties
 }
 
 type loader struct {
@@ -360,9 +362,9 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts)
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...))
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
 				return already(v.System)
@@ -522,7 +524,10 @@ func (l *loader) System(s source.System) (bool, error) {
 		l.Note("%s version %q is loaded already, so the one in this package was left out", s.URL, s.Version)
 		return false, nil
 	}
-	v := version{System: s}
+	v := version{System: s, has: map[string]bool{}}
+	for _, p := range s.Properties {
+		v.has[p] = true
+	}
 	if err := l.db.QueryRow(l.ctx, "SELECT nextval('version_id')").Scan(&v.id); err != nil {
 		return false, err
 	}
@@ -581,6 +586,7 @@ func (l *loader) Property(code string, p source.Property) error {
 	if !source.CheckText(p.Value) || !source.CheckText(p.Code) {
 		return errText
 	}
+	l.versions[len(l.versions)-1].has[p.Code] = true
 	return l.put(tableProperty, l.id, c, p.Code, p.Kind, p.Value)
 }
 

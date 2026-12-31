@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -72,4 +73,42 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// OpenToRead connects in a way that can change nothing, and gives up on slow questions.
+func OpenToRead(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	c, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("the address of the database is not valid")
+	}
+	c.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	c.ConnConfig.RuntimeParams["statement_timeout"] = "3000"
+	// With the 4 MB that PostgreSQL starts with, listing a value set with 300,000 codes takes twice as long.
+	c.ConnConfig.RuntimeParams["work_mem"] = "32MB"
+	c.ConnConfig.ConnectTimeout = 2 * time.Second
+	// Each value set makes questions of its own, so keeping their plans would only use memory.
+	c.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
+	db, err := pgxpool.NewWithConfig(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Ping(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// Current reports whether all migrations were done.
+func Current(ctx context.Context, db *pgxpool.Pool) (bool, error) {
+	list, err := fs.ReadDir(files, "migrations")
+	if err != nil {
+		return false, err
+	}
+	var there bool
+	if err := db.QueryRow(ctx, "SELECT to_regclass('migration') IS NOT NULL").Scan(&there); err != nil || !there {
+		return false, err
+	}
+	err = db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM migration WHERE name = $1)", list[len(list)-1].Name()).Scan(&there)
+	return there, err
 }

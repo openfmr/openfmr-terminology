@@ -1,4 +1,4 @@
-// Command openfmr-terminology loads code systems into PostgreSQL.
+// Command openfmr-terminology loads code systems into PostgreSQL, and answers questions about them.
 package main
 
 import (
@@ -34,8 +34,11 @@ const usage = `Usage: openfmr-terminology COMMAND
   list                        list the code systems that are loaded
   show URL CODE               show a code in every loaded version
   remove LOAD                 remove everything that a load brought
+  default URL [VERSION]       choose the version that answers when none is named
+  serve                       answer FHIR requests
 
 OPENFMR_TERMINOLOGY_DATABASE_URL has the address of the database.
+OPENFMR_TERMINOLOGY_READ_TOKEN has the token that serve asks for, if it is set.
 "openfmr-terminology load FORMAT -h" lists the options.
 `
 
@@ -62,6 +65,10 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 	switch {
 	case name == "load":
 		return loadCommand(ctx, args, out, progress)
+	case name == "serve":
+		return serve(ctx, args, out, progress)
+	case name == "default":
+		return setDefault(ctx, args, out)
 	case !known:
 		return fmt.Errorf("there is no command %q\n\n%s", name, usage)
 	case len(args) != n:
@@ -237,9 +244,16 @@ func list(ctx context.Context, db *pgxpool.Pool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	chosen, err := store.Defaults(ctx, db)
+	if err != nil {
+		return err
+	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "LOAD\tCODE SYSTEM\tVERSION\tCODES\tCONTENT\tTITLE")
 	for _, v := range all {
+		if d := chosen[v.URL]; d != "" && (d == v.Version || strings.HasPrefix(v.Version, d+"/version/")) {
+			v.Title += " (chosen)"
+		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%s\t%s\n", v.LoadID, v.URL, v.Version, v.Concepts, v.Content, v.Title)
 	}
 	return w.Flush()

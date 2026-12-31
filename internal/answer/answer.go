@@ -1,0 +1,324 @@
+// Package answer works out answers about codes. It never says "no" unless the version is complete and the
+// question was fully understood. Everything else is a [Problem], which says why nobody can know.
+package answer
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	snomed = "http://snomed.info/sct"
+	icd11  = "http://id.who.int/icd/release/11/mms"
+	loinc  = "http://loinc.org"
+)
+
+// Problem is why there is no answer. Its text never repeats the code that was asked about.
+type Problem struct {
+	Status int    // 400, 404 or 422
+	Code   string // as in an OperationOutcome
+	Text   string
+}
+
+func (p *Problem) Error() string { return p.Text }
+
+func invalid(text string) error     { return &Problem{400, "invalid", text} }
+func missing(text string) error     { return &Problem{404, "not-found", text} }
+func notKnown(text string) error    { return &Problem{422, "incomplete", text} }
+func unsupported(text string) error { return &Problem{422, "not-supported", text} }
+
+// Tx answers questions from one state of the database. While it is open, no load can be removed, or a
+// code could seem not to exist because its version just went away.
+type Tx struct {
+	ctx   context.Context
+	tx    pgx.Tx
+	known map[string][]Version // by URL
+	sets  map[string][]*set
+}
+
+// In runs fn.
+func In(ctx context.Context, db *pgxpool.Pool, fn func(*Tx) error) error {
+	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "LOCK TABLE ONLY concept IN ACCESS SHARE MODE"); err != nil {
+			return err
+		}
+		return fn(&Tx{ctx, tx, map[string][]Version{}, map[string][]*set{}})
+	})
+}
+
+// Version is a loaded version of a code system.
+type Version struct {
+	ID, LoadID                    int32
+	URL, Version, Title, Language string
+	Content, Hierarchy, Notice    string
+	Unsure, Properties            []string
+	CaseSensitive                 *bool
+	Concepts                      int32
+}
+
+const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts"
+
+// Versions returns the loaded versions of one code system, or of all with "".
+func (t *Tx) Versions(url string) ([]Version, error) {
+	if list, ok := t.known[url]; ok {
+		return list, nil
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT "+versionColumns+" FROM version WHERE $1 = '' OR url = $1 ORDER BY url, version, id", url)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Version])
+	if err == nil {
+		t.known[url] = list
+	}
+	return list, err
+}
+
+// resolve finds the version that answers. named may be empty.
+func (t *Tx) resolve(url, named string) (Version, error) {
+	list, err := t.Versions(url)
+	if err != nil {
+		return Version{}, err
+	}
+	if len(list) == 0 {
+		return Version{}, missing("this code system is not loaded")
+	}
+	if named == "" {
+		err := t.tx.QueryRow(t.ctx, "SELECT version FROM default_version WHERE url = $1", url).Scan(&named)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Version{}, err
+		}
+		if err == nil {
+			if v, ok := pick(list, named); ok {
+				return v, nil
+			}
+			return Version{}, notKnown("the version that the administrator chose for this code system is not loaded")
+		}
+		if url == snomed {
+			for _, v := range list {
+				if edition(v.Version) != edition(list[0].Version) {
+					return Version{}, notKnown("several editions of SNOMED CT are loaded, and the administrator has not chosen which one answers when none is named")
+				}
+			}
+		}
+		return newest(list), nil
+	}
+	if v, ok := pick(list, named); ok {
+		return v, nil
+	}
+	return Version{}, missing("this version of the code system is not loaded")
+}
+
+func pick(list []Version, named string) (Version, bool) {
+	var same []Version
+	for _, v := range list {
+		if v.Version == named {
+			return v, true
+		}
+		if v.URL == snomed && edition(v.Version) == named {
+			same = append(same, v)
+		}
+	}
+	if len(same) == 0 {
+		return Version{}, false
+	}
+	return newest(same), true
+}
+
+// Check reports whether a version, or an edition of SNOMED CT, is among the loaded ones.
+func Check(list []Version, named string) bool { _, ok := pick(list, named); return ok }
+
+func edition(version string) string {
+	e, _, _ := strings.Cut(version, "/version/")
+	return e
+}
+
+func newest(list []Version) Version {
+	return slices.MaxFunc(list, func(a, b Version) int {
+		return cmp.Or(compare(a.Version, b.Version), cmp.Compare(a.ID, b.ID))
+	})
+}
+
+// compare compares versions so that 2.9 comes before 2.10.
+func compare(a, b string) int {
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
+	number := func(s string) (string, string) {
+		i := 0
+		for i < len(s) && digit(s[i]) {
+			i++
+		}
+		return strings.TrimLeft(s[:i], "0"), s[i:]
+	}
+	for a != "" && b != "" {
+		if digit(a[0]) && digit(b[0]) {
+			var x, y string
+			x, a = number(a)
+			y, b = number(b)
+			if c := cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y)); c != 0 {
+				return c
+			}
+			continue
+		}
+		if a[0] != b[0] {
+			return cmp.Compare(a[0], b[0])
+		}
+		a, b = a[1:], b[1:]
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+// Concept is a code that was found.
+type Concept struct {
+	ID                        int32
+	Code, Display             string
+	Inactive, Abstract, Place bool
+}
+
+func (t *Tx) find(v Version, where string, code string) (*Concept, error) {
+	rows, err := t.tx.Query(t.ctx, "SELECT id, code, display, inactive, abstract, place FROM concept WHERE load_id = $1 AND version_id = $2 AND "+where+" LIMIT 1", v.LoadID, v.ID, code)
+	if err != nil {
+		return nil, err
+	}
+	c, err := pgx.CollectOneRow(rows, pgx.RowToStructByPos[Concept])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &c, err
+}
+
+// lookup finds a code. It returns nil only if the code certainly does not exist. named says that the
+// caller asked for this very version, so that other loaded ones don't matter.
+func (t *Tx) lookup(v Version, named bool, code string) (*Concept, error) {
+	if code == "" || len(code) > 1000 || strings.IndexByte(code, 0) >= 0 {
+		return nil, invalid("the code is empty or not valid")
+	}
+	c, err := t.find(v, "code = $3", code)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil && (v.CaseSensitive == nil || !*v.CaseSensitive) {
+		if c, err = t.find(v, "lower(code) = lower($3)", code); err != nil {
+			return nil, err
+		}
+		if c != nil && v.CaseSensitive == nil {
+			return nil, notKnown("the code is there with other capital letters, and the publisher does not say whether they matter")
+		}
+	}
+	if c != nil {
+		if c.Place {
+			return nil, unsupported("this is a place in the hierarchy, which has no code")
+		}
+		return c, nil
+	}
+	switch {
+	case v.URL == snomed && strings.Trim(code, "0123456789") != "", v.URL == icd11 && strings.ContainsAny(code, "&/"):
+		return nil, unsupported("codes made of several codes are not supported yet")
+	case v.Content != "complete":
+		return nil, notKnown("the code was not found, but not all codes of this code system are loaded")
+	}
+	for _, start := range v.Unsure {
+		if len(code) >= len(start) && strings.EqualFold(code[:len(start)], start) {
+			return nil, notKnown("the code was not found, but the files of the publisher don't list all codes of this kind")
+		}
+	}
+	if !named {
+		list, err := t.Versions(v.URL)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range list {
+			if other.ID == v.ID {
+				continue
+			}
+			if c, err := t.find(other, "code = $3", code); err != nil {
+				return nil, err
+			} else if c != nil {
+				return nil, notKnown("the code is not in the version that answers when none is named, but in another one that is loaded; name the version")
+			}
+		}
+	}
+	return nil, nil
+}
+
+// Result is a certain answer.
+type Result struct {
+	Yes     bool
+	Why     string // if not, or if there is something to say
+	Concept *Concept
+	Version Version
+}
+
+// Exists answers whether a code system has a code.
+func (t *Tx) Exists(url, version, code string) (Result, error) {
+	v, err := t.resolve(url, version)
+	if err != nil {
+		return Result{}, err
+	}
+	c, err := t.lookup(v, version != "", code)
+	if err != nil {
+		return Result{}, err
+	}
+	if c == nil {
+		return Result{Why: "this code does not exist in this version of the code system", Version: v}, nil
+	}
+	return Result{Yes: true, Concept: c, Version: v}, nil
+}
+
+// HasName reports whether a text is a name of a code, in any language.
+func (t *Tx) HasName(r Result, text string) (bool, error) {
+	same := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	if same(text) == same(r.Concept.Display) {
+		return true, nil
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT value FROM name WHERE load_id = $1 AND concept = $2", r.Version.LoadID, r.Concept.ID)
+	if err != nil {
+		return false, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return slices.ContainsFunc(names, func(n string) bool { return same(n) == same(text) }), err
+}
+
+// Subsumes answers how a relates to b: equivalent, subsumes, subsumed-by or not-subsumed.
+func (t *Tx) Subsumes(url, version, a, b string) (string, error) {
+	v, err := t.resolve(url, version)
+	if err != nil {
+		return "", err
+	}
+	var both [2]*Concept
+	for i, code := range []string{a, b} {
+		if both[i], err = t.lookup(v, version != "", code); err != nil {
+			return "", err
+		}
+		if both[i] == nil {
+			return "", missing("one of the codes does not exist in this version of the code system")
+		}
+	}
+	if both[0].ID == both[1].ID {
+		return "equivalent", nil
+	}
+	if v.Hierarchy != "is-a" {
+		return "", unsupported("the files of this code system don't say which code is under which")
+	}
+	var up, down bool
+	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT FROM above WHERE load_id = $1 AND ancestor = $2 AND concept = $3),
+		EXISTS (SELECT FROM above WHERE load_id = $1 AND ancestor = $3 AND concept = $2)`, v.LoadID, both[0].ID, both[1].ID).Scan(&up, &down)
+	switch {
+	case err != nil:
+		return "", err
+	case up && down:
+		return "equivalent", nil
+	case up:
+		return "subsumes", nil
+	case down:
+		return "subsumed-by", nil
+	case v.Content != "complete":
+		return "", notKnown("not all codes of this code system are loaded, so one may be under the other all the same")
+	}
+	return "not-subsumed", nil
+}

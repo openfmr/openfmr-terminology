@@ -114,7 +114,11 @@ func (c *codeSystem) write(out Out) error {
 	if hierarchy == "" {
 		hierarchy = "is-a"
 	}
-	use, err := out.System(System{URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
+	var defined []string
+	for _, p := range c.Property {
+		defined = append(defined, p.Code)
+	}
+	use, err := out.System(System{URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Properties: defined, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
 	if err != nil || !use {
 		return err
 	}

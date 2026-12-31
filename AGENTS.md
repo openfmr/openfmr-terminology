@@ -24,13 +24,16 @@ A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR en
 | `internal/source` | Reads each publisher's format |
 | `internal/graph` | Works out what is under what |
 | `internal/load` | Saves a release, all or nothing. Finds loads that crashed |
-| `internal/store` | Reads what is loaded |
+| `internal/store` | Lists what is loaded, for the commands |
+| `internal/answer` | Works out answers. The only place that may say "no" |
+| `internal/server` | Turns FHIR requests into questions, and results into answers |
+| `internal/enginetest` | Tests with the real engine as the one that asks |
 | `internal/database` | The tables. Never edit a migration that has been released |
 
 Ports: 8170 for development, 8171 to 8175 for tests.
 
 ## Before you call a task done
 
-- [ ] `scripts/test.sh` passes, with tests for the new behaviour.
+- [ ] `scripts/test.sh` and `scripts/test-engine.sh` pass, with tests for the new behaviour.
 - [ ] Anything that is calculated ahead is checked against a slow and simple calculation.
 - [ ] README and guides say only what works, and you ran their commands.

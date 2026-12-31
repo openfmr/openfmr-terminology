@@ -28,6 +28,8 @@ type System struct {
 	// Hierarchy is what its hierarchy means, as in FHIR. Only with "is-a" can the server say whether a
 	// code is under another. It is empty if the files don't say what is under what.
 	Hierarchy string
+	// Properties are those that the files define, also if no code has them.
+	Properties []string
 	// Notice is what the files themselves say about the rights to them.
 	Notice string
 	// CaseSensitive is nil if the publisher does not say.
