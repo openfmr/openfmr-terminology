@@ -194,7 +194,23 @@ func (s *Server) failed(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) problem(w http.ResponseWriter, p *answer.Problem) {
-	write(w, p.Status, object{"resourceType": "OperationOutcome", "issue": []object{{"severity": "error", "code": p.Code, "diagnostics": p.Text}}})
+	one := issue("error", p.Code, p.Kind, p.Text, "")
+	one["diagnostics"] = p.Text
+	write(w, p.Status, object{"resourceType": "OperationOutcome", "issue": []object{one}})
+}
+
+// issue makes an issue of an OperationOutcome. kind is from HL7's list tx-issue-type, and place says which
+// part of the question it is about. Both can be "".
+func issue(severity, code, kind, text, place string) object {
+	details := object{"text": text}
+	if kind != "" {
+		details["coding"] = []object{{"system": "http://hl7.org/fhir/tools/CodeSystem/tx-issue-type", "code": kind}}
+	}
+	o := object{"severity": severity, "code": code, "details": details}
+	if place != "" {
+		o["location"], o["expression"] = []string{place}, []string{place}
+	}
+	return o
 }
 
 type object = map[string]any

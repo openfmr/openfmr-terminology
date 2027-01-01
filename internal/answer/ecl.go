@@ -42,7 +42,7 @@ func (b *builder) ecl(text string, v Version) (string, error) {
 	if err != nil {
 		var p *Problem
 		if errors.As(err, &p) { // the question is valid, but not the value set
-			err = &Problem{422, p.Code, p.Text}
+			err = &Problem{422, p.Code, p.Text, "vs-invalid"}
 		}
 		return "", err
 	}

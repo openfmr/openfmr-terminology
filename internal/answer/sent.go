@@ -46,9 +46,9 @@ func Read(ctx context.Context, list []json.RawMessage) (*load.Sent, error) {
 	case err == nil || ctx.Err() != nil:
 		return s, err
 	case errors.Is(err, load.ErrLarge):
-		return nil, &Problem{422, "too-costly", "a code system that came with the question is too large: " + err.Error()}
+		return nil, &Problem{422, "too-costly", "a code system that came with the question is too large: " + err.Error(), ""}
 	}
-	return nil, &Problem{422, "invalid", "a definition that came with the question can't be used: " + err.Error()}
+	return nil, &Problem{422, "invalid", "a definition that came with the question can't be used: " + err.Error(), ""}
 }
 
 // with adds the tables of what came with the question, if the SQL uses them.

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -13,9 +14,14 @@ import (
 	"github.com/openfmr/openfmr-terminology/internal/answer"
 )
 
-func bad(text string) error { return &answer.Problem{Status: 400, Code: "invalid", Text: text} }
+func bad(text string) error {
+	return &answer.Problem{Status: 400, Code: "invalid", Text: text, Kind: "invalid-data"}
+}
 
-type coding struct{ System, Version, Code, Display string }
+type coding struct {
+	System, Version, Code, Display string
+	place                          string // where it is in the question, such as "Coding.", or ""
+}
 
 // params are the parameters of a request. All that a handler does not ask for are refused, because
 // ignoring one could make the answer wrong.
@@ -25,6 +31,7 @@ type params struct {
 	codings map[string][]coding // of coding and codeableConcept
 	used    map[string]bool
 	address *url.URL
+	concept json.RawMessage   // the CodeableConcept, as it was sent
 	sent    []json.RawMessage // definitions that are only for this question
 	set     string            // the address of the value set among them that the question is about
 }
@@ -91,6 +98,9 @@ func read(w http.ResponseWriter, r *http.Request) (params, error) {
 					return p, bad("a CodeableConcept has no code")
 				}
 				p.codings[name] = append(p.codings[name], c.Coding...)
+				if name == "codeableConcept" {
+					p.concept = raw
+				}
 			case key == "resource" && name == "tx-resource":
 				p.sent = append(p.sent, raw)
 			case key == "resource" && name == "valueSet" && set == nil:
@@ -311,6 +321,12 @@ func (p params) theCodes(system, version string) ([]coding, error) {
 	if c.Code != "" {
 		c.System, c.Version = system, version
 		return []coding{c}, nil
+	}
+	for i := range one {
+		one[i].place = "Coding."
+	}
+	for i := range many {
+		many[i].place = fmt.Sprintf("CodeableConcept.coding[%d].", i)
 	}
 	list := append(one, many...)
 	if len(list) > 50 {

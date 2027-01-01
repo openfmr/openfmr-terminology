@@ -27,14 +27,19 @@ type Problem struct {
 	Status int    // 400, 404 or 422
 	Code   string // as in an OperationOutcome
 	Text   string
+	// Kind is more exact than Code, from HL7's list tx-issue-type, or "".
+	Kind string
 }
 
 func (p *Problem) Error() string { return p.Text }
 
-func invalid(text string) error     { return &Problem{400, "invalid", text} }
-func missing(text string) error     { return &Problem{404, "not-found", text} }
-func notKnown(text string) error    { return &Problem{422, "incomplete", text} }
-func unsupported(text string) error { return &Problem{422, "not-supported", text} }
+func invalid(text string) error     { return &Problem{400, "invalid", text, "invalid-data"} }
+func missing(text string) error     { return &Problem{404, "not-found", text, "not-found"} }
+func notKnown(text string) error    { return &Problem{422, "incomplete", text, ""} }
+func unsupported(text string) error { return &Problem{422, "not-supported", text, ""} }
+
+// badSet is for a value set that can't be understood.
+func badSet(text string) error { return &Problem{422, "not-supported", text, "vs-invalid"} }
 
 // Tx answers questions from one state of the database. While it is open, no load can be removed, or a
 // code could seem not to exist because its version just went away.
@@ -120,7 +125,7 @@ func (t *Tx) resolve(url, named string) (Version, error) {
 	}
 	v, err := t.choose(url, named)
 	if want := t.Choice.Check[url]; err == nil && want != "" && v.Version != want && !matches(v.Version, want) {
-		return Version{}, notKnown("the answer would come from another version of the code system than the one to check for")
+		return Version{}, &Problem{422, "incomplete", "the answer would come from another version of the code system than the one to check for", "version-error"}
 	}
 	return v, err
 }
@@ -318,10 +323,17 @@ func (t *Tx) lookup(v Version, named bool, code string) (*Concept, error) {
 	return nil, nil
 }
 
-// Result is a certain answer.
+// Why the answer is "no", as in HL7's list tx-issue-type.
+const (
+	NoCode   = "invalid-code" // there is no such code
+	NotInSet = "not-in-vs"
+)
+
+// Result is a certain answer. With NotInSet, Concept can be there too.
 type Result struct {
 	Yes     bool
 	Why     string // if not, or if there is something to say
+	Reason  string // if not: NoCode or NotInSet
 	Concept *Concept
 	Version Version
 }
@@ -340,7 +352,7 @@ func (t *Tx) Exists(url, version, code string) (Result, error) {
 		return Result{}, err
 	}
 	if c == nil {
-		return Result{Why: "this code does not exist in this version of the code system", Version: v}, nil
+		return Result{Why: "this code does not exist in this version of the code system", Reason: NoCode, Version: v}, nil
 	}
 	return Result{Yes: true, Concept: c, Version: v}, nil
 }

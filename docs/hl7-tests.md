@@ -2,7 +2,7 @@
 
 HL7 has [tests for terminology servers](https://hl7.org/fhir/uv/tx-ecosystem/testcases.html). They send made-up code systems and value sets along with each question, and compare the whole answer with the one they expect.
 
-**This server does not pass them yet: 169 of the 1,080 general tests pass** (tests 1.12.0, runner 7.0.11). Most of the others fail because this server refuses the question, or says the same in another form. So we also compared only what the answers say: yes or no, and which codes are listed.
+**This server does not pass them yet: 320 of the 1,080 general tests pass** (tests 1.12.0, runner 7.0.11). Most of the others fail because this server refuses the question, or says the same in another form. So we also compared only what the answers say: yes or no, and which codes are listed.
 
 | General tests | |
 |---|---|
@@ -11,8 +11,8 @@ HL7 has [tests for terminology servers](https://hl7.org/fhir/uv/tx-ecosystem/tes
 | This server says no, HL7 says yes | 0 |
 | This server refuses, HL7 has an answer | 281 |
 | A search finds more here | 2 |
-| Both refuse | 137 |
-| Other answers, not compared, mostly of `$lookup` | 33 |
+| Both refuse | 139 |
+| Other answers, not compared, mostly of `$lookup` | 31 |
 
 ## Where the answers differ
 
@@ -22,13 +22,17 @@ This is on purpose, because a "no" here means that the code is certainly wrong:
 - **A `codeableConcept` with one right and one wrong code** (6 tests). FHIR R4 asks for one right code.
 - **A search** (2 tests) looks at the names in all languages, and not only in one.
 
+## Where only the form differs
+
+- **Texts never repeat codes or addresses** here, because they often end in logs. At least 229 tests want them there, so they can't pass.
+- Lists don't have the properties of each code, and have their own order.
+
 ## What is missing
 
 - Some parameters, and filters such as `regex`.
 - Value sets that have only a stored list of codes.
 - Codes that users define in a part that a code system reserves for them. Here these are "not known".
 - HL7 wants a "no" when a code system is not known. Here that is "not known".
-- The reasons in `issues`, with HL7's own codes, and `used-codesystem` in lists.
 
 ## SNOMED CT
 

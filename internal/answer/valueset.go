@@ -29,7 +29,8 @@ type set struct {
 		}
 	}
 
-	Extension []struct{ URL, ValueCanonical string }
+	Extension    []struct{ URL, ValueCanonical string }
+	Experimental *bool
 
 	implicit bool // its address says what is in it
 	modified bool // by an extension that is not known
@@ -62,7 +63,7 @@ func splitVersion(url, version string) (string, string) {
 func readSet(b []byte) (*set, error) {
 	s := &set{}
 	if json.Unmarshal(b, s) != nil {
-		return nil, unsupported("the value set is not valid")
+		return nil, badSet("the value set is not valid")
 	}
 	s.modified = source.Modified(b)
 	return s, nil
@@ -208,22 +209,22 @@ func (b *builder) arg(v any) string {
 func (b *builder) check(s *set, path []*set) error {
 	switch {
 	case slices.Contains(path, s):
-		return unsupported("the value set contains itself")
+		return badSet("the value set contains itself")
 	case len(path) >= maxDepth:
-		return unsupported("the value sets are nested too deeply")
+		return badSet("the value sets are nested too deeply")
 	case s.Compose == nil || len(s.Compose.Include) == 0:
-		return unsupported("the value set does not say how its codes are chosen")
+		return badSet("the value set does not say how its codes are chosen")
 	case s.Compose.LockedDate != "":
 		return unsupported("the value set is locked to a date, which is not supported")
 	case s.modified:
-		return unsupported("the value set has an extension that changes its meaning")
+		return badSet("the value set has an extension that changes its meaning")
 	}
 	for _, i := range slices.Concat(s.Compose.Include, s.Compose.Exclude) {
 		if b.parts++; b.parts > maxParts {
-			return unsupported("the value set has too many parts")
+			return badSet("the value set has too many parts")
 		}
 		if i.System == "" && (len(i.ValueSet) == 0 || len(i.Concept)+len(i.Filter) > 0) || len(i.Concept) > 0 && len(i.Filter) > 0 {
-			return unsupported("the value set has a part that is not valid")
+			return badSet("the value set has a part that is not valid")
 		}
 	}
 	return nil
@@ -299,7 +300,7 @@ func (b *builder) inner(url string) (*set, error) {
 func needs(err error) error {
 	var p *Problem
 	if errors.As(err, &p) && p.Status == 404 {
-		return notKnown("the value set needs something else: " + p.Text)
+		return &Problem{422, "incomplete", "the value set needs something else: " + p.Text, p.Kind}
 	}
 	return err
 }
@@ -477,7 +478,7 @@ func (b *builder) include(i include, v Version, path []*set) (string, error) {
 
 func (b *builder) filter(f filter, v Version) (string, error) {
 	b.partial = b.partial || v.Content != "complete"
-	no := unsupported("the value set has a filter that is not supported")
+	no := badSet("the value set has a filter that is not supported")
 	if v.URL == snomed && f.Property == "constraint" && f.Op == "=" {
 		return b.ecl(f.Value, v)
 	}
@@ -721,7 +722,7 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 			return Result{}, err
 		}
 	}
-	result := Result{Why: "the value set has no codes from this code system"}
+	result := Result{Why: "the value set has no codes from this code system", Reason: NotInSet}
 	var doubt error
 	for _, from := range sources {
 		v := from.version
@@ -752,7 +753,7 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 			if slices.ContainsFunc(from.listed, func(l string) bool { return strings.EqualFold(l, code) }) {
 				doubt = notKnown("the value set lists this code, but the loaded version of the code system does not have it")
 			}
-			result = Result{Why: "this code does not exist in the code system", Version: v}
+			result = Result{Why: "this code does not exist in the code system", Reason: NoCode, Version: v}
 			continue
 		}
 		q := &builder{t: t}
@@ -777,7 +778,7 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 		if c.Inactive {
 			why += ". It is no longer active, so the code system no longer says what it is under"
 		}
-		result = Result{Why: why, Version: v}
+		result = Result{Why: why, Reason: NotInSet, Concept: c, Version: v}
 	}
 	if doubt != nil {
 		return Result{}, doubt
@@ -788,6 +789,8 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 // Page is a part of an expansion.
 type Page struct {
 	URL, Version, Title string
+	Name, Status        string
+	Experimental        *bool
 	Total               int // -1 if counting took too long
 	Codes               []Listed
 	Versions            []Version
@@ -856,7 +859,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 	if strings.TrimSpace(e.Filter) != "" && len(typed) == 0 {
 		return Page{}, invalid("the filter has no letters or numbers")
 	}
-	page := Page{URL: s.URL, Version: s.Version, Title: s.Title, Total: -1}
+	page := Page{URL: s.URL, Version: s.Version, Title: s.Title, Name: s.Name, Status: s.Status, Experimental: s.Experimental, Total: -1}
 	b.parts = 0
 	var from []string
 	quick := "" // the same as from, but only with short names
@@ -946,7 +949,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		}
 	}
 	if len(page.Codes) > MaxPage {
-		return Page{}, &Problem{422, "too-costly", fmt.Sprintf("there are more than %d codes; ask for a part of them with count and offset", MaxPage)}
+		return Page{}, &Problem{422, "too-costly", fmt.Sprintf("there are more than %d codes; ask for a part of them with count and offset", MaxPage), ""}
 	}
 	if err := t.describe(&page, sources, e); err != nil {
 		return Page{}, err

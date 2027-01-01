@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -18,64 +19,105 @@ func parameters(list ...object) object {
 	return object{"resourceType": "Parameters", "parameter": list}
 }
 
-// about makes the answer of $validate-code.
-func about(t *answer.Tx, r answer.Result, c coding, abstract, asked, strict bool, languages []string) (object, error) {
-	message := r.Why
-	if r.Yes && r.Concept.Abstract && asked && !abstract {
-		r.Yes, message = false, "this code only groups others"
-	}
-	list := []object{{"name": "result", "valueBoolean": r.Yes}}
-	if r.Yes {
-		if c.Display != "" {
-			// A wrong name does not make the code wrong, and it can be right in a translation that is not
-			// loaded. So this is said, but the result stays.
-			has, fits, err := t.HasName(r, c.Display, languages)
-			if err != nil {
-				return nil, err
-			}
-			if !fits {
-				message = "the code is right, but the display is not one of its loaded names"
-				if has {
-					message = "the code is right, but the display is one of its names in another language"
-				}
-				list[0]["valueBoolean"] = !strict
-			}
+// judgement is the answer about one code.
+type judgement struct {
+	yes     bool
+	message string
+	issues  []object
+	facts   []object // what is known about the code
+}
+
+// judge says what a result means for the code that was asked about.
+//
+// The OpenFMR engine, and maybe others, take a "no" with an issue not-found or not-supported for "not
+// known". Here a "no" is always certain, so it never has one of these.
+func judge(t *answer.Tx, r answer.Result, c coding, inSet, abstract, asked, strict bool, languages []string) (judgement, error) {
+	j := judgement{yes: r.Yes, message: r.Why}
+	severity := "error"
+	switch {
+	case r.Yes && r.Concept.Abstract && asked && !abstract:
+		j.yes, j.message = false, "this code only groups others"
+		j.issues = append(j.issues, issue("error", "business-rule", "code-rule", j.message, c.place+"code"))
+	case r.Yes && c.Display != "":
+		// A wrong name does not make the code wrong, and it can be right in a translation that is not
+		// loaded. So this is said, but the result stays.
+		has, fits, err := t.HasName(r, c.Display, languages)
+		if err != nil {
+			return j, err
 		}
-		list = append(list, object{"name": "code", "valueCode": r.Concept.Code}, object{"name": "system", "valueUri": r.Version.URL})
+		if fits {
+			break
+		}
+		j.message = "the code is right, but the display is not one of its loaded names"
+		if has {
+			j.message = "the code is right, but the display is one of its names in another language"
+		}
+		if j.yes = !strict; j.yes {
+			severity = "warning"
+		}
+		j.issues = append(j.issues, issue(severity, "invalid", "invalid-display", j.message, c.place+"display"))
+	case !r.Yes:
+		if inSet && r.Reason == answer.NoCode { // then it is also not in the value set
+			j.issues = append(j.issues, issue("error", "code-invalid", answer.NotInSet, "this code is not in the value set", c.place+"code"))
+		}
+		j.issues = append(j.issues, issue("error", "code-invalid", r.Reason, j.message, c.place+"code"))
+	}
+	if !r.Yes && strings.HasPrefix(c.place, "CodeableConcept") {
+		return j, nil // the answer is about all of its codes, and not about one
+	}
+	code, system := c.Code, c.System
+	if r.Concept != nil {
+		code, system = r.Concept.Code, r.Version.URL
+	}
+	j.facts = append(j.facts, object{"name": "code", "valueCode": code}, object{"name": "system", "valueUri": system})
+	if r.Concept != nil {
 		display, err := t.Display(r, languages)
 		if err != nil {
-			return nil, err
+			return j, err
 		}
 		if display != "" {
-			list = append(list, object{"name": "display", "valueString": display})
+			j.facts = append(j.facts, object{"name": "display", "valueString": display})
 		}
 		if r.Concept.Inactive {
-			list = append(list, object{"name": "inactive", "valueBoolean": true})
+			j.facts = append(j.facts, object{"name": "inactive", "valueBoolean": true})
+		}
+		uri, err := t.URI(r)
+		if err != nil {
+			return j, err
+		}
+		if uri != "" {
+			j.facts = append(j.facts, object{"name": "uri", "valueUri": uri})
 		}
 	}
-	uri, err := t.URI(r)
-	if err != nil {
-		return nil, err
-	}
-	if uri != "" {
-		list = append(list, object{"name": "uri", "valueUri": uri})
-	}
 	if r.Version.Version != "" {
-		list = append(list, object{"name": "version", "valueString": r.Version.Version})
+		j.facts = append(j.facts, object{"name": "version", "valueString": r.Version.Version})
 	}
-	if message != "" {
-		list = append(list, object{"name": "message", "valueString": message})
+	return j, nil
+}
+
+// answer makes the Parameters of $validate-code. concept is the CodeableConcept of the question, or nil.
+func (j judgement) answer(concept json.RawMessage) object {
+	list := []object{{"name": "result", "valueBoolean": j.yes}}
+	list = append(list, j.facts...)
+	if concept != nil {
+		list = append(list, object{"name": "codeableConcept", "valueCodeableConcept": concept})
 	}
-	return parameters(list...), nil
+	if j.message != "" {
+		list = append(list, object{"name": "message", "valueString": j.message})
+	}
+	if len(j.issues) > 0 {
+		list = append(list, object{"name": "issues", "resource": object{"resourceType": "OperationOutcome", "issue": j.issues}})
+	}
+	return parameters(list...)
 }
 
 // oneOf answers for a list of codes, of which one is enough. "No" needs a "no" for each of them.
-func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Result, error)) (object, error) {
+func oneOf(t *answer.Tx, p params, codes []coding, inSet bool, ask func(coding) (answer.Result, error)) (object, error) {
 	abstract, asked, err := p.boolean("abstract")
 	if err != nil {
 		return nil, err
 	}
-	// By default a wrong name is only mentioned. See about.
+	// By default a wrong name is only mentioned. See judge.
 	lenient, said, err := p.boolean("lenient-display-validation")
 	if err != nil {
 		return nil, err
@@ -88,9 +130,9 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 	if err := p.supplements(t); err != nil {
 		return nil, err
 	}
-	var no object
+	var no judgement
 	var doubt error
-	for _, c := range codes {
+	for i, c := range codes {
 		r, err := ask(c)
 		var problem *answer.Problem
 		if errors.As(err, &problem) {
@@ -100,19 +142,25 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 		if err != nil {
 			return nil, err
 		}
-		o, err := about(t, r, c, abstract, asked, strict, languages)
+		j, err := judge(t, r, c, inSet, abstract, asked, strict, languages)
 		if err != nil {
 			return nil, err
 		}
-		if o["parameter"].([]object)[0]["valueBoolean"] == true {
-			return o, nil
+		if j.yes || len(codes) == 1 {
+			return j.answer(p.concept), nil
 		}
-		no = o
+		// About several codes there is one message, but an issue for each.
+		if i == 0 {
+			no.message = j.message
+		} else if no.message != j.message {
+			no.message = "none of the codes is right"
+		}
+		no.issues = append(no.issues, j.issues...)
 	}
 	if doubt != nil {
 		return nil, doubt
 	}
-	return no, nil
+	return no.answer(p.concept), nil
 }
 
 func validateCode(t *answer.Tx, p params) (any, error) {
@@ -124,7 +172,7 @@ func validateCode(t *answer.Tx, p params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return oneOf(t, p, codes, func(c coding) (answer.Result, error) {
+	return oneOf(t, p, codes, false, func(c coding) (answer.Result, error) {
 		if c.System == "" {
 			c.System = address
 		}
@@ -132,7 +180,7 @@ func validateCode(t *answer.Tx, p params) (any, error) {
 			return answer.Result{}, bad("name the code system with url")
 		}
 		if address != "" && c.System != address {
-			return answer.Result{Why: "the code is from another code system"}, nil
+			return answer.Result{Why: "the code is from another code system", Reason: answer.NoCode}, nil
 		}
 		return t.Exists(c.System, c.Version, c.Code)
 	})
@@ -151,7 +199,7 @@ func validateInSet(t *answer.Tx, p params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return oneOf(t, p, codes, func(c coding) (answer.Result, error) {
+	return oneOf(t, p, codes, true, func(c coding) (answer.Result, error) {
 		return t.Member(address, version, c.System, c.Version, c.Code)
 	})
 }
@@ -224,9 +272,13 @@ func expand(t *answer.Tx, p params) (any, error) {
 		return nil, err
 	}
 	codes, used := []object{}, []object{}
+	versions := map[string]int{} // of each code system
+	for _, v := range page.Versions {
+		versions[v.URL]++
+	}
 	for _, c := range page.Codes {
 		o := object{"system": c.System, "code": c.Code}
-		if c.Version != "" {
+		if c.Version != "" && versions[c.System] > 1 { // else it is in used-codesystem
 			o["version"] = c.Version
 		}
 		if c.Display != "" {
@@ -252,8 +304,28 @@ func expand(t *answer.Tx, p params) (any, error) {
 		}
 		codes = append(codes, o)
 	}
+	for _, x := range []struct{ name, kind string }{{"activeOnly", "valueBoolean"}, {"count", "valueInteger"}, {"displayLanguage", "valueCode"},
+		{"excludeNested", "valueBoolean"}, {"filter", "valueString"}, {"includeDesignations", "valueBoolean"}, {"offset", "valueInteger"}} {
+		v, err := p.one(x.name)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case v == "":
+		case x.kind == "valueBoolean":
+			used = append(used, object{"name": x.name, x.kind: v == "true"})
+		case x.kind == "valueInteger":
+			n, err := p.number(x.name, 0)
+			if err != nil {
+				return nil, err
+			}
+			used = append(used, object{"name": x.name, x.kind: n})
+		default:
+			used = append(used, object{"name": x.name, x.kind: v})
+		}
+	}
 	for _, v := range page.Versions {
-		used = append(used, object{"name": "version", "valueUri": strings.TrimSuffix(v.URL+"|"+v.Version, "|")})
+		used = append(used, object{"name": "used-codesystem", "valueUri": strings.TrimSuffix(v.URL+"|"+v.Version, "|")})
 	}
 	for _, s := range page.Supplements {
 		used = append(used, object{"name": "used-supplement", "valueUri": s})
@@ -271,9 +343,15 @@ func expand(t *answer.Tx, p params) (any, error) {
 	if page.Open {
 		x["extension"] = []object{{"url": "http://hl7.org/fhir/StructureDefinition/valueset-unclosed", "valueBoolean": true}}
 	}
-	o := object{"resourceType": "ValueSet", "url": page.URL, "status": "active", "expansion": x}
+	o := object{"resourceType": "ValueSet", "url": page.URL, "status": cmp.Or(page.Status, "active"), "expansion": x}
 	if page.Version != "" {
 		o["version"] = page.Version
+	}
+	if page.Name != "" {
+		o["name"] = page.Name
+	}
+	if page.Experimental != nil {
+		o["experimental"] = *page.Experimental
 	}
 	if page.Title != "" {
 		o["title"] = page.Title
@@ -355,7 +433,8 @@ func lookup(t *answer.Tx, p params) (any, error) {
 	if d.Version.Version != "" {
 		list = append(list, object{"name": "version", "valueString": d.Version.Version})
 	}
-	list = append(list, object{"name": "display", "valueString": display})
+	list = append(list, object{"name": "display", "valueString": display}, object{"name": "code", "valueCode": d.Concept.Code},
+		object{"name": "system", "valueUri": d.Version.URL}, object{"name": "abstract", "valueBoolean": d.Concept.Abstract})
 	for _, n := range d.Names {
 		x := designation(n, d.Version.URL)
 		part := []object{}

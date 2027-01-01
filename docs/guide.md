@@ -101,6 +101,7 @@ A question can bring its own code systems, value sets and maps, each in a parame
 | | It would take more than 3.5 seconds |
 
 - A code that is no longer active is right, with `inactive`. But it is under no other code, so it is not in value sets such as "everything under this code".
+- **Why**: a "no" has `issues`, an OperationOutcome that says what is wrong and where. Its codes are from HL7's list `tx-issue-type`: `invalid-code` (there is no such code), `not-in-vs` (it is not in the value set), `invalid-display` and `code-rule` (it only groups others). A refusal has such a code too, if one fits. No text repeats the code, because it can say something about a patient and texts often end in logs.
 - A wrong `display` does not make a code wrong. The answer then has a `message`. This is also said if the name is in another language than `displayLanguage`. With `lenient-display-validation=false`, it makes the result `false`.
 - Of a `codeableConcept`, one right code is enough.
 - A code that only groups others is right, unless you send `abstract=false`.

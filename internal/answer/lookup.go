@@ -220,7 +220,7 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 			return Details{}, err
 		}
 		if len(d.Properties)-before > maxChildren {
-			return Details{}, &Problem{422, "too-costly", "too many codes are one step below this one; list them with $expand"}
+			return Details{}, &Problem{422, "too-costly", "too many codes are one step below this one; list them with $expand", ""}
 		}
 	}
 	if v.URL == snomed {

@@ -113,7 +113,7 @@ func (t *Tx) Translate(a Translate) (Translation, error) {
 	return all, nil
 }
 
-var tooMany = &Problem{422, "too-costly", fmt.Sprintf("there are more than %d matches", MaxPage)}
+var tooMany = &Problem{422, "too-costly", fmt.Sprintf("there are more than %d matches", MaxPage), ""}
 
 // maps finds the maps that fit. Of each, one version answers.
 func (t *Tx) maps(a Translate) ([]loadedMap, error) {
