@@ -61,7 +61,7 @@ While a load runs, `loads` in another terminal shows how far it is, and `stop` w
 - **All or nothing.** A load can be used only when all of it is there. If it fails, is stopped or crashes, nothing changes, and the versions that were there still work.
 - **Versions stay side by side** until you `remove` the load that brought them.
 - **SNOMED CT needs the complete edition** to say that a code is wrong. A release with fewer than 300,000 concepts counts as a part: codes that are not in it are "not known", and it can't be searched. The made-up releases above are small, so they need `-complete`. Never use that with a part of SNOMED CT.
-- A national extension without the international content is refused.
+- A national extension needs [the release that it builds on](docs/guide.md#snomed-ct-extensions), and is refused without it.
 - **A table is not taken to be complete** unless you say so with `-complete`.
 - Codes in a circle, each above the other, count as equivalent. The load lists them.
 

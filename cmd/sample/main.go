@@ -25,6 +25,9 @@ func main() {
 	if err == nil {
 		err = sample.SNOMED{Concepts: *concepts, Extra: 10, Date: "20260701", Maps: true, Rules: true}.Write(filepath.Join(dir, "snomed-20260701"))
 	}
+	if err == nil {
+		err = sample.Extension{Date: "20260301", Needs: "20260101"}.Write(filepath.Join(dir, "snomed-20260101"), filepath.Join(dir, "snomed-extension-20260301"))
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

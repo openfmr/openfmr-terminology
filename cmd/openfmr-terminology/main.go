@@ -153,6 +153,11 @@ func open(ctx context.Context) (*pgxpool.Pool, error) {
 	return database.Open(ctx, url)
 }
 
+type files []string
+
+func (f *files) String() string     { return "" }
+func (f *files) Set(s string) error { *f = append(*f, s); return nil }
+
 type only map[string]string
 
 func (o only) String() string { return "" }
@@ -193,6 +198,8 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	f.StringVar(&o.CSV.ParentsUp, "parents-parent", "", "csv: its column with the wider code")
 	f.Var(only(o.CSV.ParentsOnly), "parents-only", "csv: only its lines with COLUMN=VALUE. Can be repeated")
 	f.Var(only(o.MapSystems), "map-system", "snomed: REFSET=ADDRESS says which code system a simple map is for, because the files don't. Can be repeated")
+	var with files
+	f.Var(&with, "with", "snomed: a release that this extension builds on, such as the international edition. Can be repeated")
 	if err := f.Parse(args[min(1, len(args)):]); err != nil {
 		return err
 	}
@@ -205,6 +212,17 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	}
 	if strings.TrimSpace(by) == "" {
 		return errors.New("many code systems need a licence. Read the terms of the publisher, and then confirm with -rights-confirmed-by \"Your name\" that you may use it. The name and time are saved")
+	}
+	if len(with) > 0 && format != "snomed" {
+		return errors.New("-with is only for snomed")
+	}
+	for _, name := range with {
+		set, err := archive.Open(name)
+		if err != nil {
+			return err
+		}
+		defer set.Close()
+		o.With = append(o.With, set)
 	}
 	if parents != "" {
 		var err error

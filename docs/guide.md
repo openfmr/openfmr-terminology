@@ -67,9 +67,28 @@ openfmr-terminology feed -load http://snomed.info/sct/900000000000207008 -rights
 - If the publisher gives tokens instead, set `OPENFMR_TERMINOLOGY_FEED_TOKEN_URL` too. The user and password are then the client and its secret.
 - The user, password and token only go to the address of the list and to the token address, and only with HTTPS. If a file is somewhere else, it is asked for without them.
 - **The file must match the checksum in the list**, or it is not loaded. If the list has none, the command says so.
-- **SNOMED CT extensions:** `builds on` means that the release may need another one. Only complete editions can be loaded, with the international content and the national content together.
+- **SNOMED CT extensions:** `builds on` names the release that an extension needs. It is downloaded from the same list and [loaded together with it](#snomed-ct-extensions). If the list doesn't have it, get it from its publisher and add `-with FILE.zip`.
 - What can be loaded: SNOMED CT with Snapshot files, and packages, Bundles and resources that the list says are for FHIR R4.
 - The download needs space in the temporary folder (`TMPDIR`), up to 8 GB, and is removed afterwards.
+
+## SNOMED CT extensions
+
+A national extension only has what its publisher added or changed. Load it together with the release that it builds on, usually the international edition. The result is one complete edition, with the version of the extension:
+
+```sh
+openfmr-terminology load snomed -with INTERNATIONAL.zip -rights-confirmed-by "Your name" EXTENSION.zip
+```
+
+To try it with made-up codes, after the steps in the [README](../README.md#try-it-with-made-up-codes):
+
+```sh
+bin/openfmr-terminology load snomed -complete -with data/sample/snomed-20260101 -rights-confirmed-by "Your name" data/sample/snomed-extension-20260301
+```
+
+- **It must be exactly the version that the extension was made for.** The files say which one that is, and any other is refused. If a further release is missing, the error names it. `-with` can be repeated.
+- If both have the same row, the newer one counts.
+- If a publisher offers a complete edition, with the international content in it, load that alone.
+- The admin page takes only one file, so it can't do this yet.
 
 ## Connect the OpenFMR engine
 

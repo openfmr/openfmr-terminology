@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestRead(t *testing.T) {
 		}
 	}
 	for _, e := range f.Entries {
-		if e.href == "b" && e.Needs != "http://example.org/other" || e.Version == "bundle-1" && e.Date != "20260203" {
+		if e.href == "b" && !slices.Equal(e.Needs, []string{"http://example.org/other"}) || e.Version == "bundle-1" && e.Date != "20260203" {
 			t.Errorf("%+v", e)
 		}
 	}

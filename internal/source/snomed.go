@@ -54,57 +54,56 @@ func oneRelease(files []archive.File) bool {
 	return true
 }
 
-func eachLine(s *archive.Set, files []archive.File, need []string, fn func(row) error) error {
-	for _, f := range files {
-		if err := lines(s, f, tab, need, fn); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // SNOMED reads a release in the format RF2: the Snapshot files of one complete edition.
 func SNOMED(s *archive.Set, o Options, out Out) error {
-	// A folder may be Snapshot itself, so the file names decide.
-	pick := func(start, kind string) []archive.File {
-		return find(s, func(b string) bool {
-			// Test releases start with x.
-			b = strings.TrimPrefix(b, "x")
-			return strings.HasPrefix(b, start) && strings.Contains(b, kind) && strings.HasSuffix(b, ".txt")
-		})
+	t, err := combine(s, o.With)
+	if err != nil {
+		return err
 	}
-	concepts := pick("sct2_concept_", "snapshot")
-	switch {
-	case len(concepts) == 0:
-		return errors.New("no file sct2_Concept_Snapshot was found; give the zip or folder of a SNOMED CT release in the format RF2")
-	case !oneRelease(concepts):
-		return errors.New("it has several releases in it; give one complete edition, with the international content and the national content together")
+	// A folder may be Snapshot itself, so the file names decide.
+	pick := func(start, kind string) []archive.File { all, _ := t.pick(start, kind); return all }
+	concepts, each := t.pick("sct2_concept_", "snapshot")
+	for _, files := range each {
+		switch {
+		case len(files) == 0:
+			return errors.New("no file sct2_Concept_Snapshot was found; give the zip or folder of a SNOMED CT release in the format RF2")
+		case !oneRelease(files):
+			return errors.New("it has several releases in it; give one complete edition, or an extension and, with -with, each release that it builds on")
+		}
 	}
 	names := append(pick("sct2_description_", "snapshot"), pick("sct2_textdefinition_", "snapshot")...)
 	relations, values := pick("sct2_relationship_", "snapshot"), pick("sct2_relationshipconcretevalues_", "snapshot")
 	if len(names) == 0 || len(relations) != len(concepts) {
 		return errors.New("the files sct2_Description_Snapshot and sct2_Relationship_Snapshot are needed too")
 	}
-	var refsets, languages, modules []archive.File
+	var refsets, languages []archive.File
 	for _, f := range pick("der2_", "snapshot") {
 		switch b := strings.ToLower(path.Base(f.Name)); {
 		case strings.Contains(b, langRefset):
 			languages = append(languages, f)
 		case strings.Contains(b, moduleTable):
-			modules = append(modules, f)
+			p := &t.parts[t.from[f.Name]]
+			p.modules = append(p.modules, f)
 		case strings.Contains(b, "refsetdescriptor"), strings.Contains(b, "descriptiontype"):
 		default:
 			refsets = append(refsets, f)
 		}
 	}
-	version := o.Version
-	if version == "" {
-		var err error
-		if version, err = edition(s, modules); err != nil {
+	if version := o.Version; version != "" && (!strings.HasPrefix(version, snomedURL+"/") && !strings.HasPrefix(version, SNOMEDUnpublished+"/") || !strings.Contains(version, "/version/")) {
+		return errors.New("the version must look like http://snomed.info/sct/900000000000207008/version/20260101")
+	}
+	version, err := t.version(o.Version)
+	if err != nil {
+		return err
+	}
+	if len(o.With) > 0 {
+		all := slices.Concat(concepts, names, relations, values, languages, refsets)
+		if err := out.Stage("comparing the releases", sizes(all)); err != nil {
 			return err
 		}
-	} else if !strings.HasPrefix(version, snomedURL+"/") && !strings.HasPrefix(version, SNOMEDUnpublished+"/") || !strings.Contains(version, "/version/") {
-		return errors.New("the version must look like http://snomed.info/sct/900000000000207008/version/20260101")
+		if err := t.compare(all); err != nil {
+			return err
+		}
 	}
 
 	// Which text is preferred is in the language reference sets, and is needed for every name.
@@ -116,7 +115,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	type use struct{ preferred, acceptable uint64 } // one bit for each language reference set
 	uses := map[uint64]use{}
 	for _, f := range languages {
-		err := lines(s, f, tab, []string{"active", "refsetId", "referencedComponentId", "acceptabilityId"}, func(r row) error {
+		err := t.lines(f, []string{"active", "refsetId", "referencedComponentId", "acceptabilityId"}, func(r row) error {
 			if r.get("active") != "1" {
 				return nil
 			}
@@ -180,7 +179,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	need := []string{"id", "active", "conceptId", "languageCode", "typeId", "term"}
 	eachName := func(fn func(id uint64, r row) error) error {
 		for _, f := range names {
-			err := lines(s, f, tab, need, func(r row) error {
+			err := t.lines(f, need, func(r row) error {
 				if r.get("active") != "1" {
 					return nil
 				}
@@ -206,7 +205,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		kind          byte
 	}
 	var candidates []candidate
-	err := eachName(func(id uint64, r row) error {
+	err = eachName(func(id uint64, r row) error {
 		kind := byte(0)
 		switch r.get("typeId") {
 		case fsn:
@@ -274,7 +273,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	}
 	total, content := 0, "complete"
 	for _, f := range concepts {
-		if err := lines(s, f, tab, []string{"id"}, func(row) error { total++; return nil }); err != nil {
+		if err := t.lines(f, []string{"id"}, func(row) error { total++; return nil }); err != nil {
 			return err
 		}
 	}
@@ -290,7 +289,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	unnamed := 0
-	err = eachLine(s, concepts, []string{"id", "effectiveTime", "active", "moduleId", "definitionStatusId"}, func(r row) error {
+	err = t.each(concepts, []string{"id", "effectiveTime", "active", "moduleId", "definitionStatusId"}, func(r row) error {
 		code := strings.Clone(r.get("id"))
 		if _, err := sctid(code); err != nil {
 			return err
@@ -353,8 +352,8 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	if err := out.Stage("reading the relationships", sizes(relations, values)); err != nil {
 		return err
 	}
-	outside := errors.New("a relationship leads to a concept that is not in the release; this looks like a national extension without the international edition, so load the complete edition")
-	err = eachLine(s, relations, []string{"active", "sourceId", "destinationId", "relationshipGroup", "typeId"}, func(r row) error {
+	outside := errors.New("a relationship leads to a concept that is not in the release; this looks like a national extension without the international edition, so name that one too, with -with")
+	err = t.each(relations, []string{"active", "sourceId", "destinationId", "relationshipGroup", "typeId"}, func(r row) error {
 		if r.get("active") != "1" {
 			return nil
 		}
@@ -375,7 +374,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	for _, f := range values {
-		err := lines(s, f, tab, []string{"active", "sourceId", "value", "relationshipGroup", "typeId"}, func(r row) error {
+		err := t.lines(f, []string{"active", "sourceId", "value", "relationshipGroup", "typeId"}, func(r row) error {
 			if r.get("active") != "1" {
 				return nil
 			}
@@ -400,13 +399,13 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	if err := out.Stage("reading the reference sets", sizes(refsets, mrcm(refsets))); err != nil {
 		return err
 	}
-	if err := rules(s, refsets, out); err != nil {
+	if err := rules(t, refsets, out); err != nil {
 		return err
 	}
 	strange := 0
 	maps := &refsetMaps{out: out, version: version, systems: o.MapSystems, ids: map[string]int{}}
 	for _, f := range refsets {
-		err := lines(s, f, tab, []string{"active", "refsetId", "referencedComponentId"}, func(r row) error {
+		err := t.lines(f, []string{"active", "refsetId", "referencedComponentId"}, func(r row) error {
 			if r.get("active") != "1" {
 				return nil
 			}
@@ -454,7 +453,7 @@ func mrcm(refsets []archive.File) (list []archive.File) {
 }
 
 // rules reads the MRCM.
-func rules(s *archive.Set, refsets []archive.File, out Out) error {
+func rules(t *together, refsets []archive.File, out Out) error {
 	const (
 		mandatory   = "723597001"
 		all         = "723596005" // content that the rule is for
@@ -503,7 +502,7 @@ func rules(s *archive.Set, refsets []archive.File, out Out) error {
 		default:
 			continue
 		}
-		err := lines(s, f, tab, need, func(r row) error {
+		err := t.lines(f, need, func(r row) error {
 			if r.get("active") != "1" || r.has("ruleStrengthId") && r.get("ruleStrengthId") != mandatory ||
 				r.has("contentTypeId") && r.get("contentTypeId") != all && r.get("contentTypeId") != expressions {
 				return nil

@@ -47,10 +47,10 @@ type Access struct {
 // Entry is one release in a list.
 type Entry struct {
 	Title, Item, Version, Kind string
-	Date                       string // such as 20260131
-	Needs                      string // another release that this one builds on
-	Format                     string // for loading, or ""
-	Why                        string // why it can't be loaded
+	Date                       string   // such as 20260131
+	Needs                      []string // the versions of other releases that this one builds on
+	Format                     string   // for loading, or ""
+	Why                        string   // why it can't be loaded
 
 	href   string
 	length int64
@@ -154,7 +154,9 @@ func Read(ctx context.Context, address string, a Access) (*Feed, error) {
 		if len(x.Category) > 0 {
 			e.Kind = line(x.Category[0].Term)
 		}
-		e.Needs = line(strings.Join(x.Needs, ", "))
+		for _, n := range x.Needs {
+			e.Needs = append(e.Needs, line(n))
+		}
 		if m := dated.FindStringSubmatch(e.Version); m != nil {
 			e.Date = m[1]
 		} else if t, err := time.Parse("2006-01-02", x.Published[:min(10, len(x.Published))]); err == nil {

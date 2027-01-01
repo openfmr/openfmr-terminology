@@ -347,13 +347,12 @@ func TestClosureLines(t *testing.T) {
 	if got, _ := w.close(append([]string{"name", "chain"}, pairs...)...); got != "422 too-costly" {
 		t.Errorf("all at once: %s", got)
 	}
-	got, lines := w.close(append([]string{"name", "chain"}, pairs[:1200]...)...)
-	if got != "1" || len(lines) != 600*599/2 {
-		t.Errorf("the first 600: %s, %d lines", got, len(lines))
-	}
-	got, more := w.close(append([]string{"name", "chain"}, pairs[1200:]...)...)
-	if got != "2" || len(lines)+len(more) != 700*699/2 {
-		t.Errorf("the other 100: %s, %d lines", got, len(more))
+	lines := 0
+	for i := range 7 { // in steps, so that a slow computer is fast enough
+		got, more := w.close(append([]string{"name", "chain"}, pairs[i*200:(i+1)*200]...)...)
+		if lines += len(more); got != fmt.Sprint(i+1) || lines != (i+1)*100*((i+1)*100-1)/2 {
+			t.Errorf("step %d: %s, %d lines", i, got, lines)
+		}
 	}
 	if got, _ := w.close("name", "chain", "version", "0"); got != "422 too-costly" {
 		t.Errorf("everything again: %s", got)

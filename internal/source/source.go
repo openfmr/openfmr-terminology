@@ -135,6 +135,8 @@ type Options struct {
 	Complete bool
 	// MapSystems says which code system a simple map of SNOMED CT is for, by its reference set.
 	MapSystems map[string]string
+	// With has the releases that a SNOMED CT extension builds on, such as the international edition.
+	With []*archive.Set
 }
 
 // Formats has a reader for each format.
