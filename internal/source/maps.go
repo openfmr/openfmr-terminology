@@ -49,27 +49,22 @@ type Product struct {
 
 var equivalences = []string{"relatedto", "equivalent", "equal", "wider", "subsumes", "narrower", "specializes", "inexact", "unmatched", "disjoint"}
 
-type modifiers struct{ ModifierExtension []json.RawMessage }
-
 type conceptMap struct {
-	modifiers
+	changed bool // by an extension that is not known
+
 	URL, Version                                           string
 	SourceURI, SourceCanonical, TargetURI, TargetCanonical string
 	Group                                                  []struct {
-		modifiers
 		Source, SourceVersion, Target, TargetVersion string
 		Element                                      []struct {
-			modifiers
 			Code   string
 			Target []struct {
-				modifiers
 				Code, Display, Equivalence, Comment string
 				DependsOn                           []json.RawMessage
 				Product                             []Product
 			}
 		}
 		Unmapped *struct {
-			modifiers
 			Mode, Code, Display string
 		}
 	}
@@ -77,32 +72,27 @@ type conceptMap struct {
 
 func (c *conceptMap) write(out Out) error {
 	m := Map{URL: c.URL, Version: c.Version, SourceSet: c.SourceURI + c.SourceCanonical, TargetSet: c.TargetURI + c.TargetCanonical}
-	changed := len(c.ModifierExtension) > 0
 	for _, g := range c.Group {
 		one := MapGroup{Source: g.Source, SourceVersion: g.SourceVersion, Target: g.Target, TargetVersion: g.TargetVersion}
-		changed = changed || len(g.ModifierExtension) > 0
 		if u := g.Unmapped; u != nil {
 			one.Unmapped, one.Code, one.Display = u.Mode, u.Code, u.Display
-			changed = changed || len(u.ModifierExtension) > 0
 			if !slices.Contains([]string{"provided", "fixed", "other-map"}, u.Mode) || u.Mode == "fixed" && u.Code == "" {
 				m.Refused = "the map does not say clearly what to do with codes that it does not have"
 			}
 		}
 		m.Groups = append(m.Groups, one)
 		for _, e := range g.Element {
-			changed = changed || len(e.ModifierExtension) > 0
 			if e.Code == "" {
 				m.Refused = "the map has a part without a code"
 			}
 			for _, t := range e.Target {
-				changed = changed || len(t.ModifierExtension) > 0
 				if !slices.Contains(equivalences, t.Equivalence) {
 					m.Refused = "the map does not say how close its matches are in the way of FHIR R4"
 				}
 			}
 		}
 	}
-	if changed {
+	if c.changed {
 		m.Refused = "the map has an extension that changes its meaning"
 	}
 	if m.Refused != "" {

@@ -56,7 +56,7 @@ func (b *builder) ecl(text string, v Version) (string, error) {
 	for c := range codes {
 		list = append(list, c)
 	}
-	rows, err := b.t.tx.Query(b.t.ctx, "SELECT code, id FROM concept WHERE load_id = $1 AND version_id = $2 AND code = ANY($3)", v.LoadID, v.ID, list)
+	rows, err := b.t.query(fmt.Sprintf("SELECT code, id FROM concept_l%d WHERE load_id = $1 AND version_id = $2 AND code = ANY($3)", v.LoadID), v.LoadID, v.ID, list)
 	if err != nil {
 		return "", err
 	}
@@ -202,7 +202,7 @@ func (x *eclBuilder) haveMembers(e ecl.Expr) error {
 		}
 	}
 	var lacks bool
-	err = x.b.t.tx.QueryRow(x.b.t.ctx, fmt.Sprintf("SELECT EXISTS (SELECT FROM concept_l%[1]d c WHERE %[2]s AND NOT EXISTS (SELECT FROM member_l%[1]d m WHERE m.refset = c.id))", x.v.LoadID, of)).Scan(&lacks)
+	err = x.b.t.row(fmt.Sprintf("SELECT EXISTS (SELECT FROM concept_l%[1]d c WHERE %[2]s AND NOT EXISTS (SELECT FROM member_l%[1]d m WHERE m.refset = c.id))", x.v.LoadID, of)).Scan(&lacks)
 	if err == nil && lacks {
 		err = notKnown("the ECL expression uses a reference set that has no members in the loaded release")
 	}

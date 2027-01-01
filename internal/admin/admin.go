@@ -351,7 +351,7 @@ func (s *Server) choose(w http.ResponseWriter, r *http.Request, who string) {
 		}
 	} else {
 		var list []answer.Version
-		if err := answer.In(r.Context(), s.Read, func(t *answer.Tx) (err error) { list, err = t.Versions(address); return }); err != nil {
+		if err := answer.In(r.Context(), s.Read, nil, func(t *answer.Tx) (err error) { list, err = t.Versions(address); return }); err != nil {
 			s.broken(w, r, who, err)
 			return
 		}
@@ -396,7 +396,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, who string) {
 		} else if strings.TrimSpace(typed) == "" {
 			err = errors.New("type the start of a few words, or a code")
 		} else {
-			err = answer.In(ctx, s.Read, func(t *answer.Tx) (err error) {
+			err = answer.In(ctx, s.Read, nil, func(t *answer.Tx) (err error) {
 				found, err = t.Expand(answer.Expansion{System: from.URL, SystemVersion: from.Version.Version, Filter: typed, Count: 50, Names: true})
 				return
 			})

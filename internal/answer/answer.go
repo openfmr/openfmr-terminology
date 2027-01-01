@@ -6,11 +6,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/openfmr/openfmr-terminology/internal/load"
 )
 
 const (
@@ -40,15 +43,25 @@ type Tx struct {
 	tx    pgx.Tx
 	known map[string][]Version // by URL
 	sets  map[string][]*set
+	sent  *load.Sent // what came with the question, or nil
+	// Choice says which versions this question is about.
+	Choice Choice
 }
 
-// In runs fn.
-func In(ctx context.Context, db *pgxpool.Pool, fn func(*Tx) error) error {
+// Choice has versions of code systems, by their address.
+type Choice struct {
+	Default map[string]string // if no version is named
+	Force   map[string]string // also if another one is named
+	Check   map[string]string // no answer may come from another one
+}
+
+// In runs fn. sent has definitions that are only for this question, and may be nil.
+func In(ctx context.Context, db *pgxpool.Pool, sent *load.Sent, fn func(*Tx) error) error {
 	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "LOCK TABLE ONLY concept IN ACCESS SHARE MODE"); err != nil {
 			return err
 		}
-		return fn(&Tx{ctx, tx, map[string][]Version{}, map[string][]*set{}})
+		return fn(&Tx{ctx: ctx, tx: tx, known: map[string][]Version{}, sets: map[string][]*set{}, sent: sent})
 	})
 }
 
@@ -61,28 +74,47 @@ type Version struct {
 	CaseSensitive                 *bool
 	Concepts                      int32
 	Searchable, Mapped            bool
+	// Meanings says which properties mean status, inactive or deprecated, by their name.
+	Meanings map[string]string
 }
 
-const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable, mapped"
+const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable, mapped, meanings"
 
 // Versions returns the loaded versions of one code system, or of all with "".
 func (t *Tx) Versions(url string) ([]Version, error) {
 	if list, ok := t.known[url]; ok {
 		return list, nil
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT "+versionColumns+" FROM version WHERE $1 = '' OR url = $1 ORDER BY url, version, id", url)
+	rows, err := t.query("SELECT "+versionColumns+" FROM version WHERE $1 = '' OR url = $1 ORDER BY url, version, id", url)
 	if err != nil {
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Version])
-	if err == nil {
-		t.known[url] = list
+	if err != nil {
+		return nil, err
 	}
-	return list, err
+	if url != "" {
+		list = t.sentVersions(url, list)
+	}
+	t.known[url] = list
+	return list, nil
 }
 
 // resolve finds the version that answers. named may be empty.
 func (t *Tx) resolve(url, named string) (Version, error) {
+	if v := t.Choice.Force[url]; v != "" {
+		named = v
+	} else if named == "" {
+		named = t.Choice.Default[url]
+	}
+	v, err := t.choose(url, named)
+	if want := t.Choice.Check[url]; err == nil && want != "" && v.Version != want && !matches(v.Version, want) {
+		return Version{}, notKnown("the answer would come from another version of the code system than the one to check for")
+	}
+	return v, err
+}
+
+func (t *Tx) choose(url, named string) (Version, error) {
 	list, err := t.Versions(url)
 	if err != nil {
 		return Version{}, err
@@ -91,7 +123,7 @@ func (t *Tx) resolve(url, named string) (Version, error) {
 		return Version{}, missing("this code system is not loaded")
 	}
 	if named == "" {
-		err := t.tx.QueryRow(t.ctx, "SELECT version FROM default_version WHERE url = $1", url).Scan(&named)
+		err := t.row("SELECT version FROM default_version WHERE url = $1", url).Scan(&named)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return Version{}, err
 		}
@@ -122,7 +154,7 @@ func pick(list []Version, named string) (Version, bool) {
 		if v.Version == named {
 			return v, true
 		}
-		if v.URL == snomed && edition(v.Version) == named {
+		if v.URL == snomed && edition(v.Version) == named || matches(v.Version, named) {
 			same = append(same, v)
 		}
 	}
@@ -130,6 +162,26 @@ func pick(list []Version, named string) (Version, bool) {
 		return Version{}, false
 	}
 	return newest(same), true
+}
+
+// matches reports whether a version fits a pattern such as 1.x, 1.2.* or 1.x.x. An x stands for one part,
+// and the last one for all that follow.
+func matches(version, pattern string) bool {
+	want := strings.Split(pattern, ".")
+	wild := func(s string) bool { return s == "x" || s == "X" || s == "*" }
+	if !slices.ContainsFunc(want, wild) {
+		return false
+	}
+	have := strings.Split(version, ".")
+	if len(have) < len(want) || len(have) > len(want) && !wild(want[len(want)-1]) {
+		return false
+	}
+	for i, w := range want {
+		if !wild(w) && w != have[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Check reports whether a version, or an edition of SNOMED CT, is among the loaded ones.
@@ -182,7 +234,7 @@ type Concept struct {
 }
 
 func (t *Tx) find(v Version, where string, code string) (*Concept, error) {
-	rows, err := t.tx.Query(t.ctx, "SELECT id, code, display, inactive, abstract, place FROM concept WHERE load_id = $1 AND version_id = $2 AND "+where+" LIMIT 1", v.LoadID, v.ID, code)
+	rows, err := t.query(fmt.Sprintf("SELECT id, code, display, inactive, abstract, place FROM concept_l%d WHERE load_id = $1 AND version_id = $2 AND %s LIMIT 1", v.LoadID, where), v.LoadID, v.ID, code)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +329,7 @@ func (t *Tx) HasName(r Result, text string) (bool, error) {
 	if same(text) == same(r.Concept.Display) {
 		return true, nil
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT value FROM name WHERE load_id = $1 AND concept = $2", r.Version.LoadID, r.Concept.ID)
+	rows, err := t.query(fmt.Sprintf("SELECT value FROM name_l%d WHERE load_id = $1 AND concept = $2", r.Version.LoadID), r.Version.LoadID, r.Concept.ID)
 	if err != nil {
 		return false, err
 	}
@@ -307,8 +359,8 @@ func (t *Tx) Subsumes(url, version, a, b string) (string, error) {
 		return "", unsupported("the files of this code system don't say which code is under which")
 	}
 	var up, down bool
-	err = t.tx.QueryRow(t.ctx, `SELECT EXISTS (SELECT FROM above WHERE load_id = $1 AND ancestor = $2 AND concept = $3),
-		EXISTS (SELECT FROM above WHERE load_id = $1 AND ancestor = $3 AND concept = $2)`, v.LoadID, both[0].ID, both[1].ID).Scan(&up, &down)
+	err = t.row(fmt.Sprintf(`SELECT EXISTS (SELECT FROM above_l%[1]d WHERE load_id = $1 AND ancestor = $2 AND concept = $3),
+		EXISTS (SELECT FROM above_l%[1]d WHERE load_id = $1 AND ancestor = $3 AND concept = $2)`, v.LoadID), v.LoadID, both[0].ID, both[1].ID).Scan(&up, &down)
 	switch {
 	case err != nil:
 		return "", err

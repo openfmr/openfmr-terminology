@@ -19,7 +19,7 @@ func parameters(list ...object) object {
 }
 
 // about makes the answer of $validate-code.
-func about(t *answer.Tx, r answer.Result, c coding, abstract, asked bool) (object, error) {
+func about(t *answer.Tx, r answer.Result, c coding, abstract, asked, strict bool) (object, error) {
 	message := r.Why
 	if r.Yes && r.Concept.Abstract && asked && !abstract {
 		r.Yes, message = false, "this code only groups others"
@@ -35,6 +35,7 @@ func about(t *answer.Tx, r answer.Result, c coding, abstract, asked bool) (objec
 			}
 			if !same {
 				message = "the code is right, but the display is not one of its loaded names"
+				list[0]["valueBoolean"] = !strict
 			}
 		}
 		list = append(list, object{"name": "code", "valueCode": r.Concept.Code}, object{"name": "system", "valueUri": r.Version.URL})
@@ -67,6 +68,12 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 	if err != nil {
 		return nil, err
 	}
+	// By default a wrong name is only mentioned. See about.
+	lenient, said, err := p.boolean("lenient-display-validation")
+	if err != nil {
+		return nil, err
+	}
+	strict := said && !lenient
 	var no object
 	var doubt error
 	for _, c := range codes {
@@ -79,7 +86,7 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 		if err != nil {
 			return nil, err
 		}
-		o, err := about(t, r, c, abstract, asked)
+		o, err := about(t, r, c, abstract, asked, strict)
 		if err != nil {
 			return nil, err
 		}
@@ -118,12 +125,13 @@ func validateCode(t *answer.Tx, p params) (any, error) {
 }
 
 func validateInSet(t *answer.Tx, p params) (any, error) {
-	var address, version, system, systemVersion string
-	if err := p.all(map[string]*string{"url": &address, "valueSetVersion": &version, "system": &system, "systemVersion": &systemVersion}); err != nil {
+	var system, systemVersion string
+	if err := p.all(map[string]*string{"system": &system, "systemVersion": &systemVersion}); err != nil {
 		return nil, err
 	}
-	if address == "" {
-		return nil, bad("name the value set with url")
+	address, version, err := p.valueSet()
+	if err != nil {
+		return nil, err
 	}
 	codes, err := p.theCodes(system, systemVersion)
 	if err != nil {
@@ -162,12 +170,9 @@ func subsumes(t *answer.Tx, p params) (any, error) {
 }
 
 func expand(t *answer.Tx, p params) (any, error) {
-	var address, version string
-	if err := p.all(map[string]*string{"url": &address, "valueSetVersion": &version}); err != nil {
+	address, version, err := p.valueSet()
+	if err != nil {
 		return nil, err
-	}
-	if address == "" {
-		return nil, bad("name the value set with url")
 	}
 	active, _, err := p.boolean("activeOnly")
 	if err != nil {
@@ -179,6 +184,10 @@ func expand(t *answer.Tx, p params) (any, error) {
 	}
 	offset, err := p.number("offset", 0)
 	if err != nil {
+		return nil, err
+	}
+	// The list is always flat, which FHIR allows in both cases.
+	if _, _, err := p.boolean("excludeNested"); err != nil {
 		return nil, err
 	}
 	names, _, err := p.boolean("includeDesignations")
@@ -542,7 +551,8 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("mode") == "terminology" {
 		write(w, 200, object{"resourceType": "TerminologyCapabilities", "status": "active", "date": date, "kind": "instance",
 			"software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
-			"expansion":    object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}}},
+			"expansion": object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}, {"name": "excludeNested"},
+				{"name": "system-version"}, {"name": "force-system-version"}, {"name": "check-system-version"}, {"name": "tx-resource"}, {"name": "valueSet"}}},
 			"validateCode": object{"translations": true}, "translation": object{"needsMap": false}})
 		return
 	}
@@ -554,7 +564,10 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 			"searchParam": []object{{"name": "url", "type": "uri"}, {"name": "version", "type": "token"}, {"name": "_id", "type": "token"}}, "operation": operations}
 	}
 	write(w, 200, object{"resourceType": "CapabilityStatement", "status": "active", "date": date, "kind": "instance", "fhirVersion": "4.0.1",
-		"format": []string{"application/fhir+json"}, "software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
+		"format": []string{"application/fhir+json"}, "software": software,
+		"extension": []object{{"url": "http://hl7.org/fhir/uv/application-feature/StructureDefinition/feature", "extension": []object{
+			{"url": "definition", "valueCanonical": "http://hl7.org/fhir/uv/tx-ecosystem/FeatureDefinition/CodeSystemAsParameter"}, {"url": "value", "valueBoolean": true}}}},
+		"implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
 		"rest": []object{{"mode": "server", "resource": []object{
 			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "lookup"), operation("CodeSystem", "subsumes")),
 			resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),

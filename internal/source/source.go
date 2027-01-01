@@ -30,6 +30,9 @@ type System struct {
 	Hierarchy string
 	// Properties are those that the files define, also if no code has them.
 	Properties []string
+	// Meanings says which properties mean status, inactive or deprecated as FHIR defines these. It is nil
+	// if the files are not in the format of FHIR.
+	Meanings map[string]string
 	// Notice is what the files themselves say about the rights to them.
 	Notice string
 	// CaseSensitive is nil if the publisher does not say.
@@ -88,6 +91,8 @@ type Out interface {
 	// Map starts a map and returns its number, for Mapping.
 	Map(Map) (int, error)
 	Mapping(Mapping) error
+	// LeavesOut says whether what is not supported can be left out, with a note.
+	LeavesOut() bool
 	// Note adds a line to the report of the load.
 	Note(format string, args ...any)
 }

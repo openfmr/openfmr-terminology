@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/openfmr/openfmr-terminology/internal/load"
+	"github.com/openfmr/openfmr-terminology/internal/source"
 	"github.com/openfmr/openfmr-terminology/internal/words"
 )
 
@@ -18,22 +20,24 @@ import (
 type set struct {
 	URL, Version, Name, Title, Status string
 	Compose                           *struct {
-		Include, Exclude  []include
-		Inactive          *bool
-		LockedDate        string
-		ModifierExtension []json.RawMessage
+		Include, Exclude []include
+		Inactive         *bool
+		LockedDate       string
+		Extension        []struct {
+			URL       string
+			Extension []struct{ URL, ValueCode, ValueString string }
+		}
 	}
-	ModifierExtension []json.RawMessage
 
 	implicit bool // its address says what is in it
+	modified bool // by an extension that is not known
 }
 
 type include struct {
-	System, Version   string
-	Concept           []struct{ Code string }
-	Filter            []filter
-	ValueSet          []string
-	ModifierExtension []json.RawMessage
+	System, Version string
+	Concept         []struct{ Code string }
+	Filter          []filter
+	ValueSet        []string
 }
 
 type filter struct{ Property, Op, Value string }
@@ -53,6 +57,33 @@ func splitVersion(url, version string) (string, string) {
 	return url, version
 }
 
+func readSet(b []byte) (*set, error) {
+	s := &set{}
+	if json.Unmarshal(b, s) != nil {
+		return nil, unsupported("the value set is not valid")
+	}
+	s.modified = source.Modified(b)
+	return s, nil
+}
+
+// versionsMatch says whether a code counts as the same in all versions of its code system. said is false
+// if the value set does not say so.
+func (s *set) versionsMatch() (match, said bool) {
+	for _, x := range s.Compose.Extension {
+		if x.URL != "http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter" {
+			continue
+		}
+		is := map[string]string{}
+		for _, part := range x.Extension {
+			is[part.URL] = part.ValueCode + part.ValueString
+		}
+		if is["name"] == "versionsMatch" {
+			return is["value"] == "true", true
+		}
+	}
+	return false, false
+}
+
 // findSets finds the loaded versions of a value set, the newest first.
 func (t *Tx) findSets(url, version string) ([]*set, error) {
 	url, version = splitVersion(url, version)
@@ -63,7 +94,7 @@ func (t *Tx) findSets(url, version string) ([]*set, error) {
 	if s, err := implicit(url); err != nil || s != nil {
 		return []*set{s}, err
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT DISTINCT body FROM resource WHERE type = 'ValueSet' AND md5(url) = md5($1) AND url = $1 AND ($2 = '' OR version = $2)", url, version)
+	rows, err := t.query("SELECT DISTINCT body FROM resource WHERE type = 'ValueSet' AND md5(url) = md5($1) AND url = $1 AND ($2 = '' OR version = $2)", url, version)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +104,14 @@ func (t *Tx) findSets(url, version string) ([]*set, error) {
 	}
 	var list []*set
 	for _, b := range bodies {
-		s := &set{}
-		if json.Unmarshal([]byte(b), s) != nil {
-			return nil, unsupported("the value set is not valid")
+		s, err := readSet([]byte(b))
+		if err != nil {
+			return nil, err
 		}
 		list = append(list, s)
+	}
+	if list, err = t.sentSets(url, version, list); err != nil {
+		return nil, err
 	}
 	if len(list) == 0 {
 		return nil, missing("this value set is not loaded")
@@ -92,7 +126,7 @@ func (t *Tx) findSets(url, version string) ([]*set, error) {
 func implicit(url string) (*set, error) {
 	one := include{}
 	switch base, query, ok := strings.Cut(url, "?"); {
-	case ok && (base == snomed || strings.HasPrefix(base, snomed+"/")):
+	case ok && (base == snomed || isVersion(base)):
 		one.System = snomed
 		if base != snomed {
 			one.Version = base
@@ -137,6 +171,11 @@ func implicit(url string) (*set, error) {
 	return s, err
 }
 
+// isVersion reports whether this is the address of an edition or version of SNOMED CT.
+func isVersion(s string) bool {
+	return strings.HasPrefix(s, snomed+"/") || strings.HasPrefix(s, source.SNOMEDUnpublished+"/")
+}
+
 // whole makes a value set with one part.
 func whole(one include) (*set, error) {
 	s := &set{Status: "active", implicit: true}
@@ -174,15 +213,12 @@ func (b *builder) check(s *set, path []*set) error {
 		return unsupported("the value set does not say how its codes are chosen")
 	case s.Compose.LockedDate != "":
 		return unsupported("the value set is locked to a date, which is not supported")
-	case len(s.ModifierExtension)+len(s.Compose.ModifierExtension) > 0:
+	case s.modified:
 		return unsupported("the value set has an extension that changes its meaning")
 	}
 	for _, i := range slices.Concat(s.Compose.Include, s.Compose.Exclude) {
 		if b.parts++; b.parts > maxParts {
 			return unsupported("the value set has too many parts")
-		}
-		if len(i.ModifierExtension) > 0 {
-			return unsupported("the value set has an extension that changes its meaning")
 		}
 		if i.System == "" && (len(i.ValueSet) == 0 || len(i.Concept)+len(i.Filter) > 0) || len(i.Concept) > 0 && len(i.Filter) > 0 {
 			return unsupported("the value set has a part that is not valid")
@@ -266,6 +302,31 @@ func needs(err error) error {
 	return err
 }
 
+// circle looks for a value set that contains itself, also where it does not matter for the question. Such
+// a value set means nothing, so there is no answer from it.
+func (b *builder) circle(s *set, path []*set) error {
+	if err := b.check(s, path); err != nil {
+		return err
+	}
+	path = append(path[:len(path):len(path)], s)
+	for _, i := range slices.Concat(s.Compose.Include, s.Compose.Exclude) {
+		for _, url := range i.ValueSet {
+			inner, err := b.inner(url)
+			var p *Problem
+			if errors.As(err, &p) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := b.circle(inner, path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // set returns the condition for the codes of v that are in s.
 func (b *builder) set(s *set, v Version, path []*set) (string, error) {
 	if err := b.check(s, path); err != nil {
@@ -292,9 +353,16 @@ func (b *builder) set(s *set, v Version, path []*set) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := parts(s.Compose.Exclude)
-	if err != nil {
-		return "", err
+	out := "false"
+	for _, i := range s.Compose.Exclude {
+		one, err := b.exclude(s, i, v, path)
+		if err != nil {
+			return "", err
+		}
+		out = one + " OR " + out
+	}
+	if out != "false" {
+		out = "(" + out + ")"
 	}
 	if out != "false" {
 		in = "(" + in + " AND NOT " + out + ")"
@@ -303,6 +371,64 @@ func (b *builder) set(s *set, v Version, path []*set) (string, error) {
 		in = "(" + in + " AND NOT c.inactive)"
 	}
 	return in, nil
+}
+
+// exclude returns the condition for the codes of v that i takes out of s. If i is about a version that s
+// does not include, it can only mean that these codes are out in every version.
+func (b *builder) exclude(s *set, i include, v Version, path []*set) (string, error) {
+	match, said := s.versionsMatch()
+	only, err := whole(i)
+	if err != nil {
+		return "", err
+	}
+	from, err := b.sources(only, v.URL, path)
+	if err != nil {
+		return "", err
+	}
+	var any []string
+	for _, x := range from {
+		if x.version.ID != v.ID && !match {
+			included, err := b.sources(s, v.URL, path[:len(path)-1])
+			if err != nil {
+				return "", err
+			}
+			if said || slices.ContainsFunc(included, func(y *origin) bool { return y.version.ID == x.version.ID }) {
+				continue
+			}
+		}
+		one, err := b.include(i, x.version, path)
+		if err != nil {
+			return "", err
+		}
+		if x.version.ID != v.ID {
+			b.partial = b.partial || x.version.Content != "complete"
+			column := "code"
+			if !minds(v) {
+				column = "lower(code)"
+			}
+			one = fmt.Sprintf("%[1]s IN (SELECT %[1]s FROM concept_l%[2]d c WHERE c.version_id = %[3]d AND %[4]s)", strings.Replace(column, "code", "c.code", 1), x.version.LoadID, x.version.ID, one)
+		}
+		any = append(any, one)
+	}
+	if len(any) == 0 {
+		return "false", nil
+	}
+	return "(" + strings.Join(any, " OR ") + ")", nil
+}
+
+// minds says whether capital letters certainly matter.
+func minds(v Version) bool { return v.CaseSensitive != nil && *v.CaseSensitive }
+
+// codes returns the condition that the code is one of a list, as the code system compares them.
+func (b *builder) codes(list []string, v Version) string {
+	if minds(v) {
+		return "c.code = ANY(" + b.arg(list) + ")"
+	}
+	var lower []string
+	for _, c := range list {
+		lower = append(lower, strings.ToLower(c))
+	}
+	return "lower(c.code) = ANY(" + b.arg(lower) + ")"
 }
 
 func (b *builder) include(i include, v Version, path []*set) (string, error) {
@@ -320,14 +446,10 @@ func (b *builder) include(i include, v Version, path []*set) (string, error) {
 		}
 		if len(i.Concept) > 0 {
 			var codes []string
-			column, change := "c.code", func(s string) string { return s }
-			if v.CaseSensitive == nil || !*v.CaseSensitive {
-				column, change = "lower(c.code)", strings.ToLower
-			}
 			for _, c := range i.Concept {
-				codes = append(codes, change(c.Code))
+				codes = append(codes, c.Code)
 			}
-			all = append(all, column+" = ANY("+b.arg(codes)+")")
+			all = append(all, b.codes(codes, v))
 		}
 		for _, f := range i.Filter {
 			one, err := b.filter(f, v)
@@ -361,6 +483,9 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	// code finds the code in the filter. A set made with a code that is not there can't be understood.
 	code := func() (int32, error) {
 		c, err := b.t.find(v, "code = $3", f.Value)
+		if err == nil && c == nil && v.CaseSensitive != nil && !*v.CaseSensitive {
+			c, err = b.t.find(v, "lower(code) = lower($3)", f.Value)
+		}
 		if err == nil && c == nil {
 			err = notKnown("the value set is made with a code that is not in the loaded version of the code system")
 		}
@@ -398,7 +523,7 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	case f.Property == "child" && f.Op == "=":
 		return tree("EXISTS (SELECT FROM parent_lLOAD p WHERE p.child = CODE AND p.parent = c.id)")
 	case concept && f.Op == "=":
-		return "c.code = " + b.arg(f.Value), nil
+		return b.codes([]string{f.Value}, v), nil
 	case concept && f.Op == "is a reference set":
 		return fmt.Sprintf("EXISTS (SELECT FROM member_l%d m WHERE m.refset = c.id)", v.LoadID), nil
 	case concept && f.Op == "in" && v.URL == snomed:
@@ -407,7 +532,7 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 			return "", err
 		}
 		var any bool
-		if err := b.t.tx.QueryRow(b.t.ctx, "SELECT EXISTS (SELECT FROM member WHERE load_id = $1 AND refset = $2)", v.LoadID, id).Scan(&any); err != nil {
+		if err := b.t.row(fmt.Sprintf("SELECT EXISTS (SELECT FROM member_l%d WHERE load_id = $1 AND refset = $2)", v.LoadID), v.LoadID, id).Scan(&any); err != nil {
 			return "", err
 		}
 		if !any {
@@ -421,7 +546,7 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 		}
 		const answers = "SELECT FROM property_l%d p WHERE p.concept = %d AND p.code = 'answer'"
 		var any bool
-		if err := b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT EXISTS ("+answers+")", v.LoadID, id)).Scan(&any); err != nil {
+		if err := b.t.row(fmt.Sprintf("SELECT EXISTS ("+answers+")", v.LoadID, id)).Scan(&any); err != nil {
 			return "", err
 		}
 		if !any {
@@ -429,9 +554,30 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 		}
 		return fmt.Sprintf("EXISTS ("+answers+" AND p.value = c.code)", v.LoadID, id), nil
 	case concept && (f.Op == "in" || f.Op == "not-in"):
-		return b.oneOf("c.code = ANY(", f), nil
-	case f.Property == "inactive" && f.Op == "=" && (f.Value == "true" || f.Value == "false"):
-		return "c.inactive = " + f.Value, nil
+		one := b.codes(listed(f.Value), v)
+		if f.Op == "not-in" {
+			one = "NOT " + one
+		}
+		return one, nil
+	}
+	if kind, known := builtIn(v, f.Property); known {
+		if value := b.builtIn(kind, v); value != "" {
+			switch {
+			case f.Op == "=" && (kind == "status" || f.Value == "true" || f.Value == "false"):
+				return "coalesce(" + value + " = " + b.arg(f.Value) + ", false)", nil
+			case f.Op == "in":
+				return "coalesce(" + value + " = ANY(" + b.arg(listed(f.Value)) + "), false)", nil
+			case f.Op == "not-in":
+				return "coalesce(" + value + " <> ALL(" + b.arg(listed(f.Value)) + "), true)", nil
+			case f.Op == "exists" && f.Value == "true":
+				return value + " IS NOT NULL", nil
+			case f.Op == "exists" && f.Value == "false":
+				return value + " IS NULL", nil
+			}
+			return "", no
+		}
+	}
+	switch {
 	case concept, !slices.Contains(v.Properties, f.Property):
 		return "", no
 	case v.URL == loinc && strings.Contains(","+strings.ToUpper(f.Value), ",LP"):
@@ -442,10 +588,9 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	case "=":
 		return has + " AND p.value = " + b.arg(f.Value) + ")", nil
 	case "in":
-		return has + " AND " + b.oneOf("p.value = ANY(", f) + ")", nil
+		return has + " AND p.value = ANY(" + b.arg(listed(f.Value)) + "))", nil
 	case "not-in":
-		f.Op = "in"
-		return "NOT " + has + " AND " + b.oneOf("p.value = ANY(", f) + ")", nil
+		return "NOT " + has + " AND p.value = ANY(" + b.arg(listed(f.Value)) + "))", nil
 	case "exists":
 		switch f.Value {
 		case "true":
@@ -457,16 +602,58 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	return "", no
 }
 
-func (b *builder) oneOf(start string, f filter) string {
+// listed reads the codes of "in" and "not-in".
+func listed(s string) []string {
 	var list []string
-	for v := range strings.SplitSeq(f.Value, ",") {
+	for v := range strings.SplitSeq(s, ",") {
 		list = append(list, strings.TrimSpace(v))
 	}
-	s := start + b.arg(list) + ")"
-	if f.Op == "not-in" {
-		s = "NOT " + s
+	return list
+}
+
+// builtIn says which property with a meaning of its own this is. In SNOMED CT, LOINC and the like,
+// these names mean what the publisher says.
+func builtIn(v Version, name string) (string, bool) {
+	switch {
+	case v.Meanings[name] != "":
+		name = v.Meanings[name]
+	case name == "inactive":
+		return name, true
+	case name == "deprecated":
+		for _, m := range v.Meanings {
+			if m == "status" { // it has the value deprecated
+				return name, true
+			}
+		}
+		return "", false
+	default:
+		return "", false
 	}
-	return s
+	return name, true
+}
+
+// builtIn returns the value of such a property in SQL, as text. Every code is inactive or not, and
+// deprecated or not, also if nothing says so. A status is there only if something says what it is.
+func (b *builder) builtIn(kind string, v Version) string {
+	own := func(kind string) string {
+		names := []string{}
+		for name, meaning := range v.Meanings {
+			if meaning == kind {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return fmt.Sprintf("(SELECT min(p.value) FROM property_l%d p WHERE p.concept = c.id AND p.code = ANY(%s))", v.LoadID, b.arg(names))
+	}
+	switch kind {
+	case "inactive":
+		return "c.inactive::text"
+	case "deprecated":
+		return "(coalesce(" + own("deprecated") + " = 'true', false) OR coalesce(" + own("status") + " = 'deprecated', false))::text"
+	case "status":
+		return "coalesce(" + own("status") + ", CASE WHEN " + own("deprecated") + " = 'true' THEN 'deprecated' WHEN c.inactive THEN 'inactive' END)"
+	}
+	return ""
 }
 
 // Member answers whether a code is in a value set.
@@ -501,12 +688,18 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
+	if len(sources) == 0 {
+		if err := b.circle(s, nil); err != nil {
+			return Result{}, err
+		}
+	}
 	result := Result{Why: "the value set has no codes from this code system"}
 	var doubt error
 	for _, from := range sources {
 		v := from.version
 		if systemVersion != "" {
-			want, err := t.resolve(system, systemVersion)
+			// Not resolve: the version in the question must be right, also if another one is forced.
+			want, err := t.choose(system, systemVersion)
 			if err != nil {
 				return Result{}, err
 			}
@@ -538,7 +731,7 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 		}
 		sql := fmt.Sprintf("SELECT EXISTS (SELECT FROM concept_l%d c WHERE c.id = %d AND %s)", v.LoadID, c.ID, condition)
 		var yes bool
-		if err := t.tx.QueryRow(t.ctx, sql, q.args...).Scan(&yes); err != nil {
+		if err := t.row(sql, q.args...).Scan(&yes); err != nil {
 			return Result{}, err
 		}
 		// With "not", missing facts can also make a wrong "yes".
@@ -621,6 +814,9 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
+	if match, _ := s.versionsMatch(); match && len(sources) > 1 {
+		return Page{}, unsupported("the value set merges versions of a code system, which is not supported yet")
+	}
 	typed := words.Split(e.Filter)
 	if strings.TrimSpace(e.Filter) != "" && len(typed) == 0 {
 		return Page{}, invalid("the filter has no letters or numbers")
@@ -637,6 +833,9 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		condition, err := b.set(s, v, nil)
 		if err != nil {
 			return Page{}, err
+		}
+		if b.partial {
+			return Page{}, notKnown("the value set depends on facts about codes, and not all of this code system is loaded")
 		}
 		if e.ActiveOnly {
 			condition += " AND NOT c.inactive"
@@ -675,7 +874,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		order = "abstract, inactive, length, n, display, code"
 	}
 	read := func(from string) error {
-		rows, err := t.tx.Query(t.ctx, fmt.Sprintf("SELECT n, id, code, display, inactive, abstract FROM (%s) x ORDER BY %s LIMIT %d OFFSET %d", from, order, limit, e.Offset), b.args...)
+		rows, err := t.query(fmt.Sprintf("SELECT n, id, code, display, inactive, abstract FROM (%s) x ORDER BY %s LIMIT %d OFFSET %d", from, order, limit, e.Offset), b.args...)
 		if err != nil {
 			return err
 		}
@@ -714,7 +913,8 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		if _, err := tx.Exec(t.ctx, "SET LOCAL statement_timeout = '700ms'"); err != nil {
 			return err
 		}
-		return tx.QueryRow(t.ctx, "SELECT count(*)::int FROM ("+all+") x", b.args...).Scan(&page.Total)
+		sql, args := t.with("SELECT count(*)::int FROM ("+all+") x", b.args)
+		return tx.QueryRow(t.ctx, sql, args...).Scan(&page.Total)
 	})
 	if TooSlow(err) && t.ctx.Err() == nil {
 		page.Total, err = -1, nil
@@ -732,7 +932,7 @@ var Part = 1
 // For a common word, there is a second join that looks only at short names.
 func (b *builder) search(v Version, query, typed string) (all, short string, err error) {
 	var common bool
-	err = b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT count(*) >= $2 FROM (SELECT FROM search_l%d WHERE words @@ $1::text::tsquery LIMIT $2) x", v.LoadID), query, Common).Scan(&common)
+	err = b.t.row(fmt.Sprintf("SELECT count(*) >= $2 FROM (SELECT FROM search_l%d WHERE words @@ $1::text::tsquery LIMIT $2) x", v.LoadID), query, Common).Scan(&common)
 	if err != nil {
 		return "", "", err
 	}
@@ -742,14 +942,14 @@ func (b *builder) search(v Version, query, typed string) (all, short string, err
 		SELECT concept, length FROM search_l%[1]d WHERE words @@ %[3]s%[5]s
 		UNION ALL SELECT id, 0 FROM concept_l%[1]d WHERE version_id = %[2]d AND code = %[4]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code, only)
 	}
-	if common {
+	if common && v.LoadID != load.SentID { // what comes with a question is small
 		// Look at the names of each code of the value set. Collecting all names with a common word first
 		// takes seconds, even if the value set is small. OFFSET 0 keeps PostgreSQL from doing it twice.
 		all = fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE (SELECT min(s.length) FROM search_l%[1]d s
 			WHERE s.concept = c.id AND s.words @@ %[2]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code)
 		// How long the shortest names are, from a part of the table. A bad guess only costs time.
 		var length *int32
-		if err := b.t.tx.QueryRow(b.t.ctx, fmt.Sprintf("SELECT percentile_disc(0.02) WITHIN GROUP (ORDER BY length) FROM search_l%d TABLESAMPLE SYSTEM (%d)", v.LoadID, Part)).Scan(&length); err != nil {
+		if err := b.t.row(fmt.Sprintf("SELECT percentile_disc(0.02) WITHIN GROUP (ORDER BY length) FROM search_l%d TABLESAMPLE SYSTEM (%d)", v.LoadID, Part)).Scan(&length); err != nil {
 			return "", "", err
 		}
 		if length != nil {

@@ -65,7 +65,7 @@ While a load runs, `loads` in another terminal shows how far it is, and `stop` w
 - **A table is not taken to be complete** unless you say so with `-complete`.
 - Codes in a circle, each above the other, count as equivalent. The load lists them.
 
-What was tested with real files: ICD-11 with WHO's complete English file for 2026-01, and FHIR packages with HL7 Terminology 7.6.0, where every code and 2,434 value sets were compared with a separate calculation. SNOMED CT, LOINC, ICD-10 and tables were tested **only with made-up files** in the layout that we know from their publishers, so please report a real release that is refused.
+What was tested with real files: ICD-11 with WHO's complete English file for 2026-01, and FHIR packages with HL7 Terminology 7.6.0, where every code and 2,434 value sets were compared with a separate calculation. SNOMED CT was tested with the small set of 2,287 concepts for the [HL7 tests](docs/hl7-tests.md), but not with a complete edition. LOINC, ICD-10 and tables were tested **only with made-up files** in the layout that we know from their publishers, so please report a real release that is refused.
 
 ## Work on it
 

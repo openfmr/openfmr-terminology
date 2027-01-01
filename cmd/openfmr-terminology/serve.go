@@ -98,7 +98,7 @@ func setDefault(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	}
 	var list []answer.Version
-	if err := answer.In(ctx, db, func(t *answer.Tx) (err error) { list, err = t.Versions(args[0]); return }); err != nil {
+	if err := answer.In(ctx, db, nil, func(t *answer.Tx) (err error) { list, err = t.Versions(args[0]); return }); err != nil {
 		return err
 	}
 	if !answer.Check(list, args[1]) {

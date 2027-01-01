@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/openfmr/openfmr-terminology/internal/archive"
@@ -60,7 +61,7 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 			return wrap(err)
 		}
 		b = bytes.TrimPrefix(b, []byte("\uFEFF"))
-		var head struct{ ResourceType, URL, Version string }
+		var head head
 		if err := json.Unmarshal(b, &head); err != nil {
 			return wrap(errors.New("it is not valid JSON"))
 		}
@@ -74,28 +75,7 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 			out.Note("%s has no url, so nobody could ask for it, and it was left out", base)
 			return nil
 		}
-		key := head.ResourceType + " " + head.URL + "|" + head.Version
-		if seen[key] {
-			return wrap(errors.New("the same version is in the package twice"))
-		}
-		seen[key] = true
-		if head.ResourceType != "CodeSystem" {
-			if head.ResourceType == "ConceptMap" {
-				var c conceptMap
-				if err := json.Unmarshal(b, &c); err != nil {
-					return wrap(errors.New("it is not a valid ConceptMap"))
-				}
-				if err := c.write(out); err != nil {
-					return wrap(err)
-				}
-			}
-			return out.Resource(Resource{head.ResourceType, head.URL, head.Version, b})
-		}
-		var c codeSystem
-		if err := json.Unmarshal(b, &c); err != nil {
-			return wrap(errors.New("it is not a valid CodeSystem"))
-		}
-		if err := c.write(out); err != nil {
+		if err := head.read(b, seen, out); err != nil {
 			return wrap(err)
 		}
 		return nil
@@ -104,6 +84,98 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 		err = errors.New("it has no CodeSystem, ValueSet or ConceptMap")
 	}
 	return err
+}
+
+// Modified reports whether a resource has an extension anywhere that changes the meaning of what it is
+// on. FHIR does not allow using it without understanding that extension.
+func Modified(b []byte) bool {
+	if !bytes.Contains(b, []byte(`"modifierExtension"`)) {
+		return false
+	}
+	var all any
+	if json.Unmarshal(b, &all) != nil {
+		return true
+	}
+	var has func(v any) bool
+	has = func(v any) bool {
+		switch v := v.(type) {
+		case map[string]any:
+			for name, x := range v {
+				if list, ok := x.([]any); name == "modifierExtension" && (!ok || len(list) > 0) || has(x) {
+					return true
+				}
+			}
+		case []any:
+			return slices.ContainsFunc(v, has)
+		}
+		return false
+	}
+	return has(all)
+}
+
+// ErrSupplement says that definitions have a supplement where it can't be left out.
+var ErrSupplement = errors.New("supplements of code systems are not supported yet")
+
+type head struct{ ResourceType, URL, Version string }
+
+// read reads one resource. seen has those that were read before.
+func (h head) read(b []byte, seen map[string]bool, out Out) error {
+	key := h.ResourceType + " " + h.URL + "|" + h.Version
+	if seen[key] {
+		return errors.New("the same version is there twice")
+	}
+	seen[key] = true
+	switch h.ResourceType {
+	case "CodeSystem":
+		var c codeSystem
+		if err := json.Unmarshal(b, &c); err != nil {
+			return errors.New("it is not a valid CodeSystem")
+		}
+		if c.Content == "supplement" && !out.LeavesOut() {
+			return ErrSupplement
+		}
+		if Modified(b) {
+			if !out.LeavesOut() {
+				return errors.New("it has an extension that changes its meaning")
+			}
+			out.Note("%s has an extension that changes its meaning, which this server does not know, and was left out", c.URL)
+			return nil
+		}
+		return c.write(out)
+	case "ConceptMap":
+		var c conceptMap
+		if err := json.Unmarshal(b, &c); err != nil {
+			return errors.New("it is not a valid ConceptMap")
+		}
+		c.changed = Modified(b)
+		if err := c.write(out); err != nil {
+			return err
+		}
+	}
+	return out.Resource(Resource{h.ResourceType, h.URL, h.Version, b})
+}
+
+// Resources reads resources that someone sent, one JSON text for each.
+func Resources(list []json.RawMessage, out Out) error {
+	seen := map[string]bool{}
+	for _, b := range list {
+		var head head
+		if err := json.Unmarshal(b, &head); err != nil {
+			return errors.New("it is not valid")
+		}
+		switch head.ResourceType {
+		case "CodeSystem", "ValueSet", "ConceptMap":
+		default:
+			return errors.New("it is not a CodeSystem, ValueSet or ConceptMap")
+		}
+		if head.URL == "" {
+			return errors.New("it has no url")
+		}
+		if err := head.read(b, seen, out); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *codeSystem) write(out Out) error {
@@ -124,10 +196,18 @@ func (c *codeSystem) write(out Out) error {
 		hierarchy = "is-a"
 	}
 	var defined []string
+	meanings := map[string]string{}
 	for _, p := range c.Property {
 		defined = append(defined, p.Code)
+		name, ok := strings.CutPrefix(p.URI, conceptProp)
+		if !ok && p.URI == "" {
+			name = p.Code
+		}
+		if name == "status" || name == "inactive" || name == "deprecated" {
+			meanings[p.Code] = name
+		}
 	}
-	use, err := out.System(System{URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Properties: defined, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
+	use, err := out.System(System{URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Properties: defined, Meanings: meanings, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
 	if err != nil || !use {
 		return err
 	}

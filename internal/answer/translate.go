@@ -119,11 +119,15 @@ var tooMany = &Problem{422, "too-costly", fmt.Sprintf("there are more than %d ma
 func (t *Tx) maps(a Translate) ([]loadedMap, error) {
 	const columns = "SELECT load_id, id, url, version, source_set, target_set, refused, groups FROM concept_map WHERE "
 	collect := func(where string, args ...any) ([]loadedMap, error) {
-		rows, err := t.tx.Query(t.ctx, columns+where+" ORDER BY url, load_id DESC, id", args...)
+		rows, err := t.query(columns+where+" ORDER BY url, load_id DESC, id", args...)
 		if err != nil {
 			return nil, err
 		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[loadedMap])
+		list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[loadedMap])
+		if err != nil {
+			return nil, err
+		}
+		return t.sentMaps(a, list)
 	}
 	fits := func(m loadedMap) bool {
 		same := func(want, have string) bool {
@@ -133,7 +137,7 @@ func (t *Tx) maps(a Translate) ([]loadedMap, error) {
 		}
 		return same(a.SourceSet, m.SourceSet) && same(a.TargetSet, m.TargetSet)
 	}
-	if base, refset, ok := strings.Cut(a.URL, "?fhir_cm="); ok && (base == snomed || strings.HasPrefix(base, snomed+"/")) {
+	if base, refset, ok := strings.Cut(a.URL, "?fhir_cm="); ok && (base == snomed || isVersion(base)) {
 		version := a.MapVersion
 		if base != snomed {
 			if version != "" && version != base {
@@ -163,9 +167,12 @@ func (t *Tx) maps(a Translate) ([]loadedMap, error) {
 		if err != nil {
 			return nil, err
 		}
+		if version != "" {
+			list = slices.DeleteFunc(list, func(m loadedMap) bool { return m.Version != version })
+		}
 		if len(list) == 0 {
 			var old bool
-			if err := t.tx.QueryRow(t.ctx, "SELECT EXISTS (SELECT FROM resource WHERE type = 'ConceptMap' AND md5(url) = md5($1) AND url = $1 AND ($2 = '' OR version = $2))", url, version).Scan(&old); err != nil {
+			if err := t.row("SELECT EXISTS (SELECT FROM resource WHERE type = 'ConceptMap' AND md5(url) = md5($1) AND url = $1 AND ($2 = '' OR version = $2))", url, version).Scan(&old); err != nil {
 				return nil, err
 			}
 			if old {
@@ -259,8 +266,8 @@ func (t *Tx) translate(a Translate, m loadedMap, known Result, gone bool) (Trans
 		Depends                                     bool
 		Products                                    []source.Product
 	}
-	rows, err := t.tx.Query(t.ctx, fmt.Sprintf(`SELECT grp, %s, %s, display, equivalence, comment, depends, coalesce(products, '[]') FROM mapping
-		WHERE load_id = $1 AND map = $2 AND lower(%s) = lower($3) ORDER BY grp, 3, equivalence LIMIT %d`, side, other, side, MaxPage+1), m.Load, m.ID, a.Code)
+	rows, err := t.query(fmt.Sprintf(`SELECT grp, %s, %s, display, equivalence, comment, depends, coalesce(products, '[]') FROM mapping_l%d
+		WHERE load_id = $1 AND map = $2 AND lower(%s) = lower($3) ORDER BY grp, 3, equivalence LIMIT %d`, side, other, m.Load, side, MaxPage+1), m.Load, m.ID, a.Code)
 	if err != nil {
 		return Translation{}, err
 	}
@@ -357,7 +364,7 @@ func (t *Tx) nameMatches(list []Match) error {
 		if err != nil {
 			return err
 		}
-		rows, err := t.tx.Query(t.ctx, "SELECT code, display FROM concept WHERE load_id = $1 AND version_id = $2 AND code = ANY($3)", v.LoadID, v.ID, wanted)
+		rows, err := t.query(fmt.Sprintf("SELECT code, display FROM concept_l%d WHERE load_id = $1 AND version_id = $2 AND code = ANY($3)", v.LoadID), v.LoadID, v.ID, wanted)
 		if err != nil {
 			return err
 		}

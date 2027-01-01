@@ -31,9 +31,37 @@ const (
 	moduleTable = "moduledependencysnapshot"
 )
 
+// SNOMEDUnpublished starts the versions of releases that SNOMED International has not published, such as
+// those for testing.
+const SNOMEDUnpublished = "http://snomed.info/xsct"
+
 // SmallestEdition is how many concepts a release must have to count as complete. The international edition
 // has far more, with retired ones. A smaller release is a part, such as the free one for patient summaries.
 const SmallestEdition = 300_000
+
+// oneRelease reports whether these files are parts of one release: of the same day, and each for other
+// content, such as sct2_Concept_Snapshot_INT_20260101.txt and sct2_Concept_Snapshot_XX1000003_20260101.txt.
+func oneRelease(files []archive.File) bool {
+	parts, day := map[string]bool{}, ""
+	for _, f := range files {
+		name := strings.Split(strings.TrimSuffix(strings.ToLower(path.Base(f.Name)), ".txt"), "_")
+		date, part := name[len(name)-1], strings.Join(name[:len(name)-1], "_")
+		if len(files) > 1 && (len(date) != 8 || parts[part] || day != "" && date != day) {
+			return false
+		}
+		parts[part], day = true, date
+	}
+	return true
+}
+
+func eachLine(s *archive.Set, files []archive.File, need []string, fn func(row) error) error {
+	for _, f := range files {
+		if err := lines(s, f, tab, need, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // SNOMED reads a release in the format RF2: the Snapshot files of one complete edition.
 func SNOMED(s *archive.Set, o Options, out Out) error {
@@ -49,12 +77,12 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	switch {
 	case len(concepts) == 0:
 		return errors.New("no file sct2_Concept_Snapshot was found; give the zip or folder of a SNOMED CT release in the format RF2")
-	case len(concepts) > 1:
+	case !oneRelease(concepts):
 		return errors.New("it has several releases in it; give one complete edition, with the international content and the national content together")
 	}
 	names := append(pick("sct2_description_", "snapshot"), pick("sct2_textdefinition_", "snapshot")...)
 	relations, values := pick("sct2_relationship_", "snapshot"), pick("sct2_relationshipconcretevalues_", "snapshot")
-	if len(names) == 0 || len(relations) != 1 {
+	if len(names) == 0 || len(relations) != len(concepts) {
 		return errors.New("the files sct2_Description_Snapshot and sct2_Relationship_Snapshot are needed too")
 	}
 	var refsets, languages, modules []archive.File
@@ -75,7 +103,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		if version, err = edition(s, modules); err != nil {
 			return err
 		}
-	} else if !strings.HasPrefix(version, snomedURL+"/") || !strings.Contains(version, "/version/") {
+	} else if !strings.HasPrefix(version, snomedURL+"/") && !strings.HasPrefix(version, SNOMEDUnpublished+"/") || !strings.Contains(version, "/version/") {
 		return errors.New("the version must look like http://snomed.info/sct/900000000000207008/version/20260101")
 	}
 
@@ -245,8 +273,10 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	total, content := 0, "complete"
-	if err := lines(s, concepts[0], tab, []string{"id"}, func(row) error { total++; return nil }); err != nil {
-		return err
+	for _, f := range concepts {
+		if err := lines(s, f, tab, []string{"id"}, func(row) error { total++; return nil }); err != nil {
+			return err
+		}
 	}
 	if total < SmallestEdition && !o.Complete {
 		content = "fragment"
@@ -260,7 +290,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	unnamed := 0
-	err = lines(s, concepts[0], tab, []string{"id", "active", "moduleId", "definitionStatusId"}, func(r row) error {
+	err = eachLine(s, concepts, []string{"id", "active", "moduleId", "definitionStatusId"}, func(r row) error {
 		code := strings.Clone(r.get("id"))
 		if _, err := sctid(code); err != nil {
 			return err
@@ -321,7 +351,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	outside := errors.New("a relationship leads to a concept that is not in the release; this looks like a national extension without the international edition, so load the complete edition")
-	err = lines(s, relations[0], tab, []string{"active", "sourceId", "destinationId", "relationshipGroup", "typeId"}, func(r row) error {
+	err = eachLine(s, relations, []string{"active", "sourceId", "destinationId", "relationshipGroup", "typeId"}, func(r row) error {
 		if r.get("active") != "1" {
 			return nil
 		}

@@ -67,11 +67,22 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | `CodeSystem/$lookup` | `system`, `version`, `code`, `coding`, `displayLanguage`, `property` |
 | `CodeSystem/$subsumes` | `system`, `version`, `codeA`, `codeB`, `codingA`, `codingB` |
 | `ValueSet/$validate-code` | `url`, `valueSetVersion`, `system`, `systemVersion`, `code`, `display`, `coding`, `codeableConcept`, `abstract` |
-| `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations` |
+| `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations`, `excludeNested` (lists are always flat) |
 | `ConceptMap/$translate` | `url`, `conceptMapVersion`, `system`, `version`, `code`, `coding`, `codeableConcept`, `source`, `target`, `targetsystem`, `reverse` |
+| All of these | `tx-resource`, `system-version`, `force-system-version`, `check-system-version` |
+| Both `$validate-code` | `lenient-display-validation` |
 | `CodeSystem`, `ValueSet`, `ConceptMap` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
 
 With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parameter is refused**, because ignoring it could make the answer wrong.
+
+## Definitions in the question
+
+A question can bring its own code systems, value sets and maps, each in a parameter `tx-resource`. `$expand` and `ValueSet/$validate-code` also take the value set itself, in `valueSet`. Send them with `POST`.
+
+- **They are only for this question.** Nothing is saved.
+- They replace a loaded one with the same address and version. What they use can be loaded or sent.
+- A whole request can have 1 MB. A code system that is too deep for an answer in time is refused with `too-costly`.
+- Supplements are refused.
 
 ## "Wrong" and "not known"
 
@@ -89,7 +100,8 @@ With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parame
 | | It would take more than 3.5 seconds |
 
 - A code that is no longer active is right, with `inactive`. But it is under no other code, so it is not in value sets such as "everything under this code".
-- A wrong `display` does not make a code wrong. The answer then has a `message`.
+- A wrong `display` does not make a code wrong. The answer then has a `message`. With `lenient-display-validation=false`, it makes the result `false`.
+- Of a `codeableConcept`, one right code is enough.
 - A code that only groups others is right, unless you send `abstract=false`.
 
 ## Which version answers
@@ -98,6 +110,16 @@ If the question names none:
 
 1. the one that you chose: `openfmr-terminology default URL VERSION`
 2. if you chose none, the newest
+
+A question can also choose, with an address, `|` and a version in each of these:
+
+| | |
+|---|---|
+| `system-version` | The version to use where none is named |
+| `force-system-version` | The version to use in any case |
+| `check-system-version` | No answer may come from another version |
+
+A version can be a pattern, such as `1.x`. The newest one that fits answers.
 
 **SNOMED CT with several editions has no answer until you choose one**, because each has its own national codes. Choose an edition without a date, and its newest version always answers:
 
@@ -113,7 +135,11 @@ They come from the FHIR packages that you load. These also work without loading 
 - `http://snomed.info/sct?fhir_vs=ecl/EXPRESSION`, see [ECL](#ecl)
 - `http://loinc.org/vs`, `http://loinc.org/vs/LL…` for an answer list, and `http://loinc.org/vs/LP…` for everything under a part
 
-Supported filters: `is-a`, `descendent-of`, `is-not-a` and `generalizes`; `parent`, `child` and `ancestor`; `=`, `in`, `not-in` and `exists` on the properties of a code system; reference sets of SNOMED CT with `in`, and ECL with `constraint` and `=`. Not yet: `regex`, LOINC parts named by their code, and value sets inside a request.
+Supported filters: `is-a`, `descendent-of`, `is-not-a` and `generalizes`; `parent`, `child` and `ancestor`; `=`, `in`, `not-in` and `exists` on the properties of a code system; reference sets of SNOMED CT with `in`, and ECL with `constraint` and `=`. Not yet: `regex`, and LOINC parts named by their code.
+
+- In FHIR code systems, `status`, `inactive` and `deprecated` mean what FHIR says. Each code is inactive or not, and deprecated or not, also if nothing says so.
+- Codes that are taken out of one version of a code system are out in every version, unless the value set also includes that version.
+- **A definition with an extension that changes its meaning** (`modifierExtension`) is never used. Loading leaves such a code system out, and says so.
 
 `$expand` gives at most 1000 codes at a time. Without `count`, a larger value set is refused with `too-costly`.
 

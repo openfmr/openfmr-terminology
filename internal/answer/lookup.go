@@ -27,7 +27,7 @@ type Name struct {
 
 // names returns the texts of codes from one load.
 func (t *Tx) names(load int32, concepts []int32) (map[int32][]Name, error) {
-	rows, err := t.tx.Query(t.ctx, "SELECT concept, language, kind, value, coalesce(preferred, '{}') FROM name WHERE load_id = $1 AND concept = ANY($2) ORDER BY concept, language, kind, value", load, concepts)
+	rows, err := t.query(fmt.Sprintf("SELECT concept, language, kind, value, coalesce(preferred, '{}') FROM name_l%d WHERE load_id = $1 AND concept = ANY($2) ORDER BY concept, language, kind, value", load), load, concepts)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,8 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 	}
 
 	add := func(sql string, args ...any) error {
-		rows, err := t.tx.Query(t.ctx, sql, args...)
+		// LOAD stands for the tables of this load.
+		rows, err := t.query(strings.ReplaceAll(sql, "LOAD", fmt.Sprint(v.LoadID)), args...)
 		if err != nil {
 			return err
 		}
@@ -176,17 +177,17 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 		return err
 	}
 	// inactive, parent and child come from where they are used, so that they agree with other answers.
-	if err := add("SELECT code, kind, value, '', 0 FROM property WHERE load_id = $1 AND concept = $2 AND code NOT IN ('inactive', 'parent', 'child') ORDER BY code, value", v.LoadID, c.ID); err != nil {
+	if err := add("SELECT code, kind, value, '', 0 FROM property_lLOAD WHERE load_id = $1 AND concept = $2 AND code NOT IN ('inactive', 'parent', 'child') ORDER BY code, value", v.LoadID, c.ID); err != nil {
 		return Details{}, err
 	}
 	if want("parent") {
-		if err := add("SELECT 'parent', 'code', c.code, c.display, 0 FROM parent p JOIN concept c ON c.load_id = $1 AND c.id = p.parent WHERE p.load_id = $1 AND p.child = $2 ORDER BY c.code", v.LoadID, c.ID); err != nil {
+		if err := add("SELECT 'parent', 'code', c.code, c.display, 0 FROM parent_lLOAD p JOIN concept_lLOAD c ON c.load_id = $1 AND c.id = p.parent WHERE p.load_id = $1 AND p.child = $2 ORDER BY c.code", v.LoadID, c.ID); err != nil {
 			return Details{}, err
 		}
 	}
 	if want("child") {
 		before := len(d.Properties)
-		if err := add("SELECT 'child', 'code', c.code, c.display, 0 FROM parent p JOIN concept c ON c.load_id = $1 AND c.id = p.child WHERE p.load_id = $1 AND p.parent = $2 ORDER BY c.code LIMIT $3", v.LoadID, c.ID, maxChildren+1); err != nil {
+		if err := add("SELECT 'child', 'code', c.code, c.display, 0 FROM parent_lLOAD p JOIN concept_lLOAD c ON c.load_id = $1 AND c.id = p.child WHERE p.load_id = $1 AND p.parent = $2 ORDER BY c.code LIMIT $3", v.LoadID, c.ID, maxChildren+1); err != nil {
 			return Details{}, err
 		}
 		if len(d.Properties)-before > maxChildren {
@@ -196,7 +197,7 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 	if v.URL == snomed {
 		err := add(`SELECT k.code, CASE WHEN r.target IS NOT NULL THEN 'code' WHEN r.value LIKE '#%' THEN 'decimal' WHEN r.value IN ('true', 'false') THEN 'boolean' ELSE 'string' END,
 				CASE WHEN r.target IS NOT NULL THEN o.code ELSE trim(BOTH '"' FROM ltrim(r.value, '#')) END, coalesce(o.display, ''), r.grp
-			FROM relation r JOIN concept k ON k.load_id = $1 AND k.id = r.type LEFT JOIN concept o ON o.load_id = $1 AND o.id = r.target
+			FROM relation_lLOAD r JOIN concept_lLOAD k ON k.load_id = $1 AND k.id = r.type LEFT JOIN concept_lLOAD o ON o.load_id = $1 AND o.id = r.target
 			WHERE r.load_id = $1 AND r.source = $2 ORDER BY r.grp, k.code, 3`, v.LoadID, c.ID)
 		if err != nil {
 			return Details{}, err
@@ -212,7 +213,7 @@ func (t *Tx) addURIs(v Version, concepts []int32) (map[int32]string, error) {
 	if v.URL != icd11 || len(concepts) == 0 {
 		return all, nil
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT concept, value FROM property WHERE load_id = $1 AND concept = ANY($2) AND code = 'uri'", v.LoadID, concepts)
+	rows, err := t.query(fmt.Sprintf("SELECT concept, value FROM property_l%d WHERE load_id = $1 AND concept = ANY($2) AND code = 'uri'", v.LoadID), v.LoadID, concepts)
 	if err != nil {
 		return nil, err
 	}

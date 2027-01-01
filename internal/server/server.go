@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/openfmr/openfmr-terminology/internal/answer"
+	"github.com/openfmr/openfmr-terminology/internal/load"
 )
 
 const (
@@ -145,9 +146,16 @@ func (s *Server) answer(h handler) http.Handler {
 			err = p.format(r)
 		}
 		var result any
+		var sent *load.Sent
 		if err == nil {
-			err = answer.In(ctx, s.DB, func(t *answer.Tx) error {
+			sent, err = answer.Read(ctx, p.sent)
+		}
+		if err == nil {
+			err = answer.In(ctx, s.DB, sent, func(t *answer.Tx) error {
 				var err error
+				if t.Choice, err = p.choice(); err != nil {
+					return err
+				}
 				if result, err = h(t, p); err == nil {
 					err = p.unused()
 				}

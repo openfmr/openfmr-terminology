@@ -25,6 +25,8 @@ type params struct {
 	codings map[string][]coding // of coding and codeableConcept
 	used    map[string]bool
 	address *url.URL
+	sent    []json.RawMessage // definitions that are only for this question
+	set     string            // the address of the value set among them that the question is about
 }
 
 func read(w http.ResponseWriter, r *http.Request) (params, error) {
@@ -66,6 +68,7 @@ func read(w http.ResponseWriter, r *http.Request) (params, error) {
 	if json.Unmarshal(body, &in) != nil || in.ResourceType != "Parameters" {
 		return p, bad("send a Parameters resource")
 	}
+	var set json.RawMessage
 	for _, one := range in.Parameter {
 		var name string
 		if json.Unmarshal(one["name"], &name) != nil || name == "" {
@@ -88,6 +91,10 @@ func read(w http.ResponseWriter, r *http.Request) (params, error) {
 					return p, bad("a CodeableConcept has no code")
 				}
 				p.codings[name] = append(p.codings[name], c.Coding...)
+			case key == "resource" && name == "tx-resource":
+				p.sent = append(p.sent, raw)
+			case key == "resource" && name == "valueSet" && set == nil:
+				set = raw
 			case strings.HasPrefix(key, "value"):
 				var s string
 				if json.Unmarshal(raw, &s) != nil {
@@ -103,7 +110,76 @@ func read(w http.ResponseWriter, r *http.Request) (params, error) {
 			return p, bad("a parameter has no value")
 		}
 	}
-	return p, nil
+	return p, p.definitions(set)
+}
+
+// definitions makes set, the value set that the question is about, one of those that were sent.
+func (p *params) definitions(set json.RawMessage) error {
+	type head struct{ ResourceType, URL, Version string }
+	read := func(b json.RawMessage) (h head, err error) {
+		if json.Unmarshal(b, &h) != nil {
+			err = bad("a resource is not valid")
+		}
+		return
+	}
+	var own head
+	if set != nil {
+		var err error
+		if own, err = read(set); err != nil {
+			return err
+		}
+		if own.ResourceType != "ValueSet" {
+			return bad("valueSet must be a ValueSet")
+		}
+		if own.URL == "" { // it needs no address, but everything here is found by one
+			var o map[string]json.RawMessage
+			if err := json.Unmarshal(set, &o); err != nil {
+				return err
+			}
+			own.URL = "urn:uuid:" + uuid()
+			o["url"] = json.RawMessage(strconv.Quote(own.URL))
+			if set, err = json.Marshal(o); err != nil {
+				return err
+			}
+		}
+		p.set = strings.TrimSuffix(own.URL+"|"+own.Version, "|")
+	}
+	seen := map[head]string{}
+	var list []json.RawMessage
+	for _, b := range p.sent {
+		h, err := read(b)
+		if err != nil {
+			return err
+		}
+		// Some send the same one twice. If they are not the same, nobody knows which one is meant.
+		if before, twice := seen[h]; twice && before == string(b) || h == own && set != nil {
+			continue
+		}
+		seen[h] = string(b)
+		list = append(list, b)
+	}
+	if set != nil {
+		list = append(list, set)
+	}
+	p.sent = list
+	return nil
+}
+
+// valueSet returns which value set the question is about.
+func (p params) valueSet() (address, version string, err error) {
+	if err = p.all(map[string]*string{"url": &address, "valueSetVersion": &version}); err != nil {
+		return
+	}
+	p.used["valueSet"] = true
+	switch {
+	case p.set != "" && (address != "" && address != p.set && !strings.HasPrefix(p.set, address+"|") || version != "" && !strings.HasSuffix(p.set, "|"+version)):
+		err = bad("url and valueSet are two different value sets")
+	case p.set != "":
+		address, version = p.set, ""
+	case address == "":
+		err = bad("name the value set with url")
+	}
+	return
 }
 
 func (p params) format(r *http.Request) error {
@@ -172,7 +248,35 @@ func (p params) number(name string, otherwise int) (int, error) {
 	return int(n), nil
 }
 
+// choice reads which versions of code systems to use, each as its address, | and the version.
+func (p params) choice() (answer.Choice, error) {
+	var c answer.Choice
+	for name, to := range map[string]*map[string]string{"system-version": &c.Default, "force-system-version": &c.Force, "check-system-version": &c.Check} {
+		if len(p.values[name]) > 100 {
+			return c, bad("the parameter " + name + " is there too often")
+		}
+		for _, v := range p.values[name] {
+			url, version, ok := strings.Cut(v, "|")
+			if !ok || url == "" || version == "" || strings.Contains(version, "|") {
+				return c, bad("the parameter " + name + " must be an address, | and a version")
+			}
+			if *to == nil {
+				*to = map[string]string{}
+			}
+			if have := (*to)[url]; have != "" && have != version {
+				return c, bad("the parameter " + name + " names two versions of one code system")
+			}
+			(*to)[url] = version
+		}
+		p.used[name] = true
+	}
+	return c, nil
+}
+
 func (p params) unused() error {
+	if p.set != "" && !p.used["valueSet"] {
+		return &answer.Problem{Status: 422, Code: "not-supported", Text: "a parameter is not supported; /fhir/metadata has a link to the list"}
+	}
 	for name := range p.values {
 		if !p.used[name] {
 			return &answer.Problem{Status: 422, Code: "not-supported", Text: "a parameter is not supported; /fhir/metadata has a link to the list"}

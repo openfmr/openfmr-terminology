@@ -316,6 +316,9 @@ func (l *loader) hierarchy() (int, error) {
 	if len(circles) > most {
 		l.Note("%d more circles are not listed", len(circles)-most)
 	}
+	if l.db == nil && c.Pairs() > maxSentPairs {
+		return 0, ErrLarge
+	}
 	if err := l.Stage("saving what is under what", int64(c.Pairs())); err != nil {
 		return 0, err
 	}
@@ -393,9 +396,9 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, searchable, mapped)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, true, true)`,
-				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...))
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, meanings, searchable, mapped)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, true)`,
+				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...), v.Meanings)
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
 				return already(v.System)
@@ -543,6 +546,9 @@ func (l *loader) System(s source.System) (bool, error) {
 	if s.URL == "" || len(s.URL) > 1000 || len(s.Version) > 1000 {
 		return false, errors.New("the address or version of the code system is empty or too long")
 	}
+	if l.db == nil {
+		return l.sent(s)
+	}
 	var there bool
 	if err := l.db.QueryRow(l.ctx, "SELECT EXISTS (SELECT FROM version WHERE url = $1 AND version = $2)", s.URL, s.Version).Scan(&there); err != nil {
 		return false, err
@@ -566,6 +572,8 @@ func (l *loader) System(s source.System) (bool, error) {
 	l.codes = map[string]int32{}
 	return true, nil
 }
+
+func (l *loader) LeavesOut() bool { return l.db != nil }
 
 func (l *loader) Has(code string) bool { _, ok := l.codes[code]; return ok }
 
@@ -745,7 +753,7 @@ func (l *loader) Mapping(m source.Mapping) error {
 // time takes longer than writing them.
 func (l *loader) put(table int, values ...any) error {
 	l.batches[table] = append(l.batches[table], values)
-	if len(l.batches[table]) < 1000 && table != tableResource {
+	if l.db == nil || len(l.batches[table]) < 1000 && table != tableResource {
 		return nil
 	}
 	return l.flush(table)
