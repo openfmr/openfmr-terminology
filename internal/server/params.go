@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openfmr/openfmr-terminology/internal/answer"
+	"github.com/openfmr/openfmr-terminology/internal/fhirxml"
 )
 
 func bad(text string) error {
@@ -65,8 +66,12 @@ func read(w http.ResponseWriter, r *http.Request) (params, error) {
 		}
 		return p, nil
 	case "application/fhir+json", "application/json":
+	case "application/fhir+xml", "application/xml", "text/xml":
+		if body, err = fhirxml.ToJSON(body); err != nil {
+			return p, bad("the XML can't be used: " + err.Error())
+		}
 	default:
-		return p, bad("send a Parameters resource as application/fhir+json")
+		return p, bad("send a Parameters resource as application/fhir+json or application/fhir+xml")
 	}
 	var in struct {
 		ResourceType string
@@ -192,19 +197,60 @@ func (p params) valueSet() (address, version string, err error) {
 	return
 }
 
-func (p params) format(r *http.Request) error {
+func (p params) format(w http.ResponseWriter, r *http.Request) error {
 	f, err := p.one("_format")
 	if err != nil {
 		return err
 	}
-	if f == "" {
-		f = r.Header.Get("Accept")
+	xml, ok := wantsXML(f, r)
+	if !ok {
+		return &answer.Problem{Status: 406, Code: "not-supported", Text: "only JSON and XML are supported"}
 	}
-	if f != "" && !strings.Contains(f, "json") && !strings.Contains(f, "*/*") && !strings.Contains(f, "application/*") {
-		return &answer.Problem{Status: 406, Code: "not-supported", Text: "only JSON is supported"}
-	}
+	w.(*recorder).xml = xml
 	_, err = p.one("_pretty")
 	return err
+}
+
+func isXML(kind string) bool {
+	return kind == "application/fhir+xml" || kind == "application/xml" || kind == "text/xml"
+}
+
+// wantsXML works out the format of the answer: what _format says, or else what Accept prefers, or else
+// that of the question. ok is false if the caller wants neither JSON nor XML.
+func wantsXML(format string, r *http.Request) (xml, ok bool) {
+	if format != "" {
+		format = strings.ReplaceAll(format, " ", "+") // a + that was not escaped
+		kind, _, _ := strings.Cut(format, ";")
+		if kind = strings.TrimSpace(kind); kind == "xml" || isXML(kind) {
+			return true, true
+		}
+		return false, strings.Contains(format, "json")
+	}
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	same := r.Method == "POST" && isXML(kind)
+	accept := strings.Join(r.Header.Values("Accept"), ",")
+	if strings.TrimSpace(accept) == "" {
+		return same, true
+	}
+	best := 0.0
+	for one := range strings.SplitSeq(accept, ",") {
+		kind, options, _ := strings.Cut(one, ";")
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		q := 1.0
+		for o := range strings.SplitSeq(options, ";") {
+			if v, found := strings.CutPrefix(strings.TrimSpace(o), "q="); found {
+				if n, err := strconv.ParseFloat(v, 64); err == nil {
+					q = n
+				}
+			}
+		}
+		any := kind == "*/*" || kind == "application/*"
+		if q > best && (any || isXML(kind) || strings.Contains(kind, "json")) {
+			best, ok = q, true
+			xml = isXML(kind) || any && same
+		}
+	}
+	return xml, ok
 }
 
 // one returns a parameter that can be there once, or "".

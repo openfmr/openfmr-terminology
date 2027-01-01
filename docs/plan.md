@@ -14,6 +14,8 @@
 10. **Done: syndication.** `feed` lists the releases that a publisher offers, and loads one, also on the admin page.
 11. **Done: SNOMED CT extensions**, loaded together with the edition that they build on.
 
-Later: R5 and XML.
+12. **Done: XML**, for questions, answers and files to load.
+
+Later: R5.
 
 Not planned: authoring, description logic, a general FHIR server, and hosting anyone's code systems.

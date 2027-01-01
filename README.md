@@ -53,7 +53,7 @@ While a load runs, `loads` in another terminal shows how far it is, and `stop` w
 | `icd11` | The zip or file `SimpleTabulation-ICD-11-MMS-en` | |
 | `icd10` | One XML file in the format ClaML | `-url` |
 | `csv` | One table | `-url`, `-version`, `-code` |
-| `fhir` | A FHIR package (`.tgz`), or a folder with JSON files | |
+| `fhir` | A FHIR package (`.tgz`), or a folder or zip with JSON or XML files | |
 
 `openfmr-terminology load FORMAT -h` lists all options.
 

@@ -73,7 +73,7 @@ var formats = []format{
 	{"icd11", "ICD-11", "The zip or file SimpleTabulation-ICD-11-MMS-en", ".zip,.txt", nil},
 	{"icd10", "ICD-10", "One XML file in the format ClaML, also in a zip", ".zip,.xml", []field{urlField,
 		simple("version", "Version", "If the file does not say it", false, func(o *source.Options) *string { return &o.Version }), titleField}},
-	{"fhir", "FHIR package", "A package (.tgz), a zip with JSON files, or one JSON file", ".tgz,.gz,.zip,.json", nil},
+	{"fhir", "FHIR package", "A package (.tgz), a zip with JSON or XML files, or one such file", ".tgz,.gz,.zip,.json,.xml", nil},
 	{"csv", "Table (CSV)", "A CSV file with the names of the columns in the first line", ".csv", []field{urlField, versionField, titleField, languageField,
 		simple("code", "Column with the code", "", true, func(o *source.Options) *string { return &o.CSV.Code }),
 		simple("display", "Column with the name", "", false, func(o *source.Options) *string { return &o.CSV.Display }),

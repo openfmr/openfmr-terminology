@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openfmr/openfmr-terminology/internal/archive"
+	"github.com/openfmr/openfmr-terminology/internal/fhirxml"
 )
 
 const (
@@ -45,13 +46,20 @@ type codeSystem struct {
 	Concept       []fhirConcept
 }
 
-// FHIR reads the code systems, value sets and maps of a FHIR package, or of single JSON files.
+// FHIR reads the code systems, value sets and maps of a FHIR package, or of single files. XML is read only if there is no
+// JSON, because publishers give the same resources in both.
 func FHIR(s *archive.Set, o Options, out Out) error {
 	size := sizes(s.Files)
 	if err := out.Stage("reading the resources", size); err != nil {
 		return err
 	}
 	seen, found := map[string]bool{}, 0
+	ending, left := ".xml", 0
+	for _, f := range s.Files {
+		if strings.HasSuffix(f.Name, ".json") {
+			ending = ".json"
+		}
+	}
 	one := func(base string, b []byte) error {
 		var head head
 		if len(b) > 0 && json.Unmarshal(b, &head) != nil {
@@ -75,7 +83,10 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 	err := s.Each(func(name string, size int64, r io.Reader) error {
 		base := path.Base(name)
 		folder := path.Dir(name)
-		if !strings.HasSuffix(base, ".json") || base == "package.json" || strings.HasPrefix(base, ".") ||
+		if ending == ".json" && strings.HasSuffix(base, ".xml") {
+			left++
+		}
+		if !strings.HasSuffix(base, ending) || base == "package.json" || strings.HasPrefix(base, ".") ||
 			strings.HasSuffix(folder, "/example") || strings.HasSuffix(folder, "/openapi") || strings.HasSuffix(folder, "/other") {
 			return nil
 		}
@@ -88,6 +99,11 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 			return wrap(err)
 		}
 		b = bytes.TrimPrefix(b, []byte("\uFEFF"))
+		if ending == ".xml" {
+			if b, err = fhirxml.ToJSON(b); err != nil {
+				return wrap(err)
+			}
+		}
 		var head head
 		if err := json.Unmarshal(b, &head); err != nil {
 			return wrap(errors.New("it is not valid JSON"))
@@ -109,6 +125,9 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 		}
 		return one(base, b)
 	})
+	if err == nil && left > 0 {
+		out.Note("%d XML files were left out, because there are JSON files too", left)
+	}
 	if err == nil && found == 0 {
 		err = errors.New("it has no CodeSystem, ValueSet or ConceptMap")
 	}

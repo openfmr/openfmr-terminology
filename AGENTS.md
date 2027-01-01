@@ -27,6 +27,7 @@ A terminology server for FHIR R4: one Go program and PostgreSQL. The [OpenFMR en
 | `internal/words` | Splits names into words for searching |
 | `internal/ecl` | Reads ECL expressions, and names what it does not support |
 | `internal/expression` | Reads codes of SNOMED CT that are made of several codes |
+| `internal/fhirxml` | Turns FHIR R4 from XML into JSON and back. `make` in it writes its table from HL7's definitions |
 | `internal/graph` | Works out what is under what |
 | `internal/load` | Saves a release, all or nothing. Finds loads that crashed |
 | `internal/store` | Lists what is loaded, for the commands |

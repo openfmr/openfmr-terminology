@@ -118,7 +118,9 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | `$lookup`, `$expand` and both `$validate-code` | `useSupplement` |
 | `CodeSystem`, `ValueSet`, `ConceptMap` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
 
-With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parameter is refused**, because ignoring it could make the answer wrong.
+With `GET`, or `POST` and a `Parameters` resource. **Any other parameter is refused**, because ignoring it could make the answer wrong.
+
+**JSON and XML** both work, for questions and answers. `_format` or `Accept` chooses, such as `application/fhir+xml`. Without them, the answer has the format of the question, and JSON after a `GET`. XML with anything that FHIR R4 does not have is refused. If a loaded resource has such a part, it can be read only as JSON.
 
 ## Definitions in the question
 

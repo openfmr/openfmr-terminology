@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/openfmr/openfmr-terminology/internal/archive"
 	"github.com/openfmr/openfmr-terminology/internal/database"
+	"github.com/openfmr/openfmr-terminology/internal/fhirxml"
 	"github.com/openfmr/openfmr-terminology/internal/load"
 	"github.com/openfmr/openfmr-terminology/internal/sample"
 	"github.com/openfmr/openfmr-terminology/internal/source"
@@ -152,6 +154,13 @@ func (w *world) read(r *http.Response, err error) (int, map[string]any) {
 	if err := json.Unmarshal(b, &o); err != nil {
 		w.t.Fatalf("%d is not JSON: %s", r.StatusCode, b)
 	}
+	// Every answer can be written as XML, and then says the same.
+	var again map[string]any
+	if x, err := fhirxml.FromJSON(b); err != nil {
+		w.t.Errorf("not possible as XML: %v: %.2000s", err, b)
+	} else if x, err = fhirxml.ToJSON(x); err != nil || json.Unmarshal(x, &again) != nil || !reflect.DeepEqual(o, again) {
+		w.t.Errorf("as XML it is different: %v\n%.2000s\n%.2000s", err, b, x)
+	}
 	return r.StatusCode, o
 }
 
@@ -259,7 +268,7 @@ func TestCodes(t *testing.T) {
 	w.want("422 not-supported", codeSystemValidate, "url", color, "code", "red", "date", "2020-01-01")
 	w.want("400 invalid", codeSystemValidate, "url", color, "code", "red", "code", "blue")
 	w.want("404 not-found", codeSystemValidate, "url", color, "code", "red", "version", "2")
-	w.want("406 not-supported", codeSystemValidate, "url", color, "code", "red", "_format", "xml")
+	w.want("406 not-supported", codeSystemValidate, "url", color, "code", "red", "_format", "ttl")
 
 	concept := `{"resourceType":"Parameters","parameter":[{"name":"codeableConcept","valueCodeableConcept":{"coding":[%s]}}]}`
 	c := func(system, code string) string { return fmt.Sprintf(`{"system":%q,"code":%q}`, system, code) }

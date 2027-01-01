@@ -657,7 +657,7 @@ const guide = "https://github.com/openfmr/openfmr-terminology/blob/main/docs/gui
 func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 	p, err := read(w, r)
 	if err == nil {
-		err = p.format(r)
+		err = p.format(w, r)
 	}
 	if err != nil {
 		s.failed(w, r, err)
@@ -689,7 +689,7 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 		rest["operation"] = []object{operation("ConceptMap", "closure")}
 	}
 	write(w, 200, object{"resourceType": "CapabilityStatement", "status": "active", "date": date, "kind": "instance", "fhirVersion": "4.0.1",
-		"format": []string{"application/fhir+json"}, "software": software,
+		"format": []string{"application/fhir+json", "application/fhir+xml"}, "software": software,
 		"extension": []object{{"url": "http://hl7.org/fhir/uv/application-feature/StructureDefinition/feature", "extension": []object{
 			{"url": "definition", "valueCanonical": "http://hl7.org/fhir/uv/tx-ecosystem/FeatureDefinition/CodeSystemAsParameter"}, {"url": "value", "valueBoolean": true}}}},
 		"implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},

@@ -16,12 +16,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/openfmr/openfmr-terminology/internal/answer"
+	"github.com/openfmr/openfmr-terminology/internal/fhirxml"
 	"github.com/openfmr/openfmr-terminology/internal/load"
 )
 
 const (
-	contentType = "application/fhir+json; charset=utf-8"
-	maxBody     = 1 << 20
+	maxBody = 1 << 20
 )
 
 // Timeout is how long an answer may take. The OpenFMR engine waits 5 seconds, and then asks nothing
@@ -92,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 type recorder struct {
 	http.ResponseWriter
 	status int
+	xml    bool // the caller wants XML
 }
 
 func (r *recorder) WriteHeader(status int) {
@@ -113,6 +114,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 func (s *Server) watch(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, rec := time.Now(), &recorder{ResponseWriter: w}
+		rec.xml, _ = wantsXML(r.URL.Query().Get("_format"), r) // also for problems before the question is read
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -158,7 +160,7 @@ func (s *Server) with(db *pgxpool.Pool, in run, h handler) http.Handler {
 		defer cancel()
 		p, err := read(w, r)
 		if err == nil {
-			err = p.format(r)
+			err = p.format(w, r)
 		}
 		var result any
 		var sent *load.Sent
@@ -235,7 +237,17 @@ func write(w http.ResponseWriter, status int, v any) {
 	if err != nil {
 		panic(err)
 	}
-	w.Header().Set("Content-Type", contentType)
+	kind := "application/fhir+json; charset=utf-8"
+	if r, ok := w.(*recorder); ok && r.xml {
+		x, err := fhirxml.FromJSON(b)
+		if err != nil { // a loaded resource can have parts that its publisher took from another version of FHIR
+			r.xml = false
+			write(w, 406, object{"resourceType": "OperationOutcome", "issue": []object{issue("error", "not-supported", "", "the answer can't be written as XML of FHIR R4, so ask for JSON: "+err.Error(), "")}})
+			return
+		}
+		b, kind = x, "application/fhir+xml; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", kind)
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
