@@ -64,7 +64,16 @@ type Choice struct {
 
 // In runs fn. sent has definitions that are only for this question, and may be nil.
 func In(ctx context.Context, db *pgxpool.Pool, sent *load.Sent, fn func(*Tx) error) error {
-	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	return in(ctx, db, pgx.ReadOnly, sent, fn)
+}
+
+// InToChange is like In for the questions that change something, of which there is only $closure.
+func InToChange(ctx context.Context, db *pgxpool.Pool, sent *load.Sent, fn func(*Tx) error) error {
+	return in(ctx, db, pgx.ReadWrite, sent, fn)
+}
+
+func in(ctx context.Context, db *pgxpool.Pool, mode pgx.TxAccessMode, sent *load.Sent, fn func(*Tx) error) error {
+	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{AccessMode: mode}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "LOCK TABLE ONLY concept IN ACCESS SHARE MODE"); err != nil {
 			return err
 		}

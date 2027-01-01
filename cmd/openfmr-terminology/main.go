@@ -36,6 +36,8 @@ const usage = `Usage: openfmr-terminology COMMAND
   show URL CODE               show a code in every loaded version
   remove LOAD                 remove everything that a load brought
   default URL [VERSION]       choose the version that answers when none is named
+  closures                    list the tables that others keep with $closure
+  forget NAME                 remove such a table, with its codes
   serve                       answer FHIR requests
   admin                       show the admin page, to do all this in a browser
 
@@ -62,7 +64,7 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 		return nil
 	}
 	name, args := args[0], args[1:]
-	need := map[string]int{"migrate": 0, "loads": 0, "list": 0, "maps": 0, "stop": 1, "remove": 1, "show": 2}
+	need := map[string]int{"migrate": 0, "loads": 0, "list": 0, "maps": 0, "closures": 0, "forget": 1, "stop": 1, "remove": 1, "show": 2}
 	n, known := need[name]
 	switch {
 	case name == "load":
@@ -101,6 +103,24 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 		return maps(ctx, db, out)
 	case "show":
 		return show(ctx, db, out, args[0], args[1])
+	case "closures":
+		list, err := store.Closures(ctx, db)
+		for _, c := range list {
+			fmt.Fprintf(out, "%q has %d codes, last changed %s\n", c.Name, c.Codes, c.Changed.Format(time.DateOnly))
+		}
+		if err == nil && len(list) == 0 {
+			fmt.Fprintln(out, "There are none.")
+		}
+		return err
+	case "forget":
+		ok, err := store.ForgetClosure(ctx, db, args[0])
+		if err == nil && !ok {
+			err = errors.New("there is no such table; the command closures lists them")
+		}
+		if err == nil {
+			fmt.Fprintln(out, "Removed.")
+		}
+		return err
 	}
 	id, err := strconv.ParseInt(args[0], 10, 32)
 	if err != nil {

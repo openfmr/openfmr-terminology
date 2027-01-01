@@ -17,11 +17,11 @@ The FHIR address is then `http://127.0.0.1:8170/fhir`, and only this computer ca
 - The server speaks HTTP. For HTTPS, put a proxy in front of it.
 - **The proxy must not log addresses.** Codes are in the address when a program asks with `GET`, and a code can say something about a patient. This server never logs them. Programs that can should ask with `POST`.
 - `/healthz` says that the program runs, and `/readyz` that its database answers.
-- The server can only read the database. Load and remove with the commands or the [admin page](#admin-page), also while it runs.
+- The server can only read the database, unless you start it with `-closure` (see [Closure tables](#closure-tables)). Load and remove with the commands or the [admin page](#admin-page), also while it runs.
 
 ## Admin page
 
-A page in the browser to load releases, see how far a load is, choose the version that answers, search, and remove. It is a separate program, because the FHIR server can't change anything.
+A page in the browser to load releases, see how far a load is, choose the version that answers, search, and remove. It is a separate program, because the FHIR server can't change what is loaded.
 
 To try it, only on your own computer:
 
@@ -69,7 +69,8 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | `ValueSet/$validate-code` | `url`, `valueSetVersion`, `system`, `systemVersion`, `code`, `display`, `coding`, `codeableConcept`, `abstract` |
 | `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations`, `excludeNested` (lists are always flat) |
 | `ConceptMap/$translate` | `url`, `conceptMapVersion`, `system`, `version`, `code`, `coding`, `codeableConcept`, `source`, `target`, `targetsystem`, `reverse` |
-| All of these | `tx-resource`, `system-version`, `force-system-version`, `check-system-version` |
+| `$closure`, only with `POST` | `name`, `concept`, `version`, `reset`, `dispose` |
+| All but `$closure` | `tx-resource`, `system-version`, `force-system-version`, `check-system-version` |
 | Both `$validate-code` | `lenient-display-validation`, `displayLanguage` |
 | `$lookup`, `$expand` and both `$validate-code` | `useSupplement` |
 | `CodeSystem`, `ValueSet`, `ConceptMap` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
@@ -268,6 +269,27 @@ openfmr-terminology load snomed -rights-confirmed-by "Your name" -map-system REF
 - `reverse=true` finds which codes are mapped to this one. `wider` then becomes `narrower`.
 - **Refused by name, with `422`:** maps with rules, such as from SNOMED CT to ICD-10, which can depend on the age or sex of the patient; matches that depend on other facts; maps that use another map; and maps in the way of FHIR R5.
 - Maps that were loaded before the server could translate must be loaded again.
+
+## Closure tables
+
+A program that searches its own records for "this code and everything under it" can keep a table of which of its codes is under which. `$closure` tells it the lines for that table, so it needs no hierarchy of its own. This is off unless you start the server with
+
+```sh
+openfmr-terminology serve -closure
+```
+
+because the server then **keeps the codes that are sent to it**, in its database. They are codes from records, without anything about who they belong to.
+
+1. Start a table with only its name: `POST /fhir/$closure` with `{"resourceType":"Parameters","parameter":[{"name":"name","valueString":"problems"}]}`. This also empties a table that is there.
+2. Send each code that is new to you, as `concept` with a `valueCoding`. Up to 1,000 at once.
+3. The answer is a `ConceptMap`. Add its lines to your table: `"code": "A"` with the target `"B"` and `subsumes` means that A is under B. That a code is under itself is not said.
+
+- **Keep the `version` of the last answer that you saved.** If an answer gets lost, sending the codes again brings nothing new. Ask with `name` and your `version` instead, and you get all lines since then.
+- **No line means "not under it"**. So codes are only taken if that is certain: the code system must be loaded completely, and codes of SNOMED CT that are made of several codes are refused. If one code is refused, none of that request is added.
+- **When another version of a code system answers**, every request gets `422` with `conflict`. Start the table again and send all codes. If you name the `version` in each Coding, this only happens when that version is removed.
+- **Each program needs a name of its own.** Everyone who may ask can also add to a table, start it again, and remove it.
+- `dispose` with `true` removes a table. The administrator sees all with `openfmr-terminology closures`, and removes one with `openfmr-terminology forget NAME`.
+- There can be 1,000 tables, with 200,000 codes each, and 200,000 lines in one answer.
 
 ## What `$lookup` tells
 

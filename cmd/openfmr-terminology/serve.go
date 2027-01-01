@@ -26,6 +26,7 @@ func serve(ctx context.Context, args []string, out, logs io.Writer) error {
 	f.SetOutput(out)
 	listen := f.String("listen", "127.0.0.1:8170", "address and port")
 	openRead := f.Bool("open", false, "let everyone who reaches this address read, without a token")
+	closure := f.Bool("closure", false, "also answer $closure, which keeps the codes that others send for it in the database")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -65,6 +66,12 @@ func serve(ctx context.Context, args []string, out, logs io.Writer) error {
 		return err
 	}
 	s := &server.Server{DB: db, Log: slog.New(slog.NewJSONHandler(logs, nil)), Token: token, Release: release}
+	if *closure {
+		if s.Closures, err = database.OpenToChange(ctx, address); err != nil {
+			return err
+		}
+		defer s.Closures.Close()
+	}
 	h := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 		ErrorLog: slog.NewLogLogger(slog.DiscardHandler, 0)}
 	fmt.Fprintf(out, "The FHIR address is http://%s/fhir\n", listener.Addr())

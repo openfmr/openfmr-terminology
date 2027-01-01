@@ -77,11 +77,20 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 
 // OpenToRead connects in a way that can change nothing, and gives up on slow questions.
 func OpenToRead(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	return openToAnswer(ctx, url, "on")
+}
+
+// OpenToChange connects like OpenToRead, but can also change something.
+func OpenToChange(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	return openToAnswer(ctx, url, "off")
+}
+
+func openToAnswer(ctx context.Context, url, readOnly string) (*pgxpool.Pool, error) {
 	c, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("the address of the database is not valid")
 	}
-	c.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	c.ConnConfig.RuntimeParams["default_transaction_read_only"] = readOnly
 	c.ConnConfig.RuntimeParams["statement_timeout"] = "3000"
 	// With the 4 MB that PostgreSQL starts with, listing a value set with 300,000 codes takes twice as long.
 	c.ConnConfig.RuntimeParams["work_mem"] = "32MB"

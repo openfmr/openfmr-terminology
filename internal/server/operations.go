@@ -680,14 +680,18 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 		return object{"type": typ, "interaction": []object{{"code": "read"}, {"code": "search-type"}},
 			"searchParam": []object{{"name": "url", "type": "uri"}, {"name": "version", "type": "token"}, {"name": "_id", "type": "token"}}, "operation": operations}
 	}
+	rest := object{"mode": "server", "resource": []object{
+		resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "lookup"), operation("CodeSystem", "subsumes")),
+		resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),
+		resource("ConceptMap", operation("ConceptMap", "translate")),
+	}}
+	if s.Closures != nil {
+		rest["operation"] = []object{operation("ConceptMap", "closure")}
+	}
 	write(w, 200, object{"resourceType": "CapabilityStatement", "status": "active", "date": date, "kind": "instance", "fhirVersion": "4.0.1",
 		"format": []string{"application/fhir+json"}, "software": software,
 		"extension": []object{{"url": "http://hl7.org/fhir/uv/application-feature/StructureDefinition/feature", "extension": []object{
 			{"url": "definition", "valueCanonical": "http://hl7.org/fhir/uv/tx-ecosystem/FeatureDefinition/CodeSystemAsParameter"}, {"url": "value", "valueBoolean": true}}}},
 		"implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
-		"rest": []object{{"mode": "server", "resource": []object{
-			resource("CodeSystem", operation("CodeSystem", "validate-code"), operation("CodeSystem", "lookup"), operation("CodeSystem", "subsumes")),
-			resource("ValueSet", operation("ValueSet", "validate-code"), operation("ValueSet", "expand")),
-			resource("ConceptMap", operation("ConceptMap", "translate")),
-		}}}})
+		"rest":           []object{rest}})
 }

@@ -54,6 +54,28 @@ func Loads(ctx context.Context, db *pgxpool.Pool) ([]Load, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Load])
 }
 
+// Closure is a table that another program keeps with $closure.
+type Closure struct {
+	Name    string
+	Codes   int32
+	Changed time.Time
+}
+
+// Closures lists the tables, the one that was not changed for the longest time first.
+func Closures(ctx context.Context, db *pgxpool.Pool) ([]Closure, error) {
+	rows, err := db.Query(ctx, "SELECT name, codes, changed FROM closure ORDER BY changed, name")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Closure])
+}
+
+// ForgetClosure removes a table, and reports whether there was one.
+func ForgetClosure(ctx context.Context, db *pgxpool.Pool, name string) (bool, error) {
+	tag, err := db.Exec(ctx, "DELETE FROM closure WHERE name = $1", name)
+	return tag.RowsAffected() > 0, err
+}
+
 // Concept is a code in one version.
 type Concept struct {
 	Version, Display          string

@@ -69,7 +69,12 @@ func start(t *testing.T, token string) *world {
 	}
 	t.Cleanup(read.Close)
 	logs := &safeBuffer{}
-	s := httptest.NewServer((&Server{DB: read, Log: slog.New(slog.NewJSONHandler(logs, nil)), Token: token}).Handler())
+	change, err := database.OpenToChange(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(change.Close)
+	s := httptest.NewServer((&Server{DB: read, Closures: change, Log: slog.New(slog.NewJSONHandler(logs, nil)), Token: token}).Handler())
 	t.Cleanup(s.Close)
 	return &world{t, db, s.URL + "/fhir/", logs}
 }

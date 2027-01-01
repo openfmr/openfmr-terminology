@@ -33,6 +33,8 @@ type Server struct {
 	DB    *pgxpool.Pool
 	Log   *slog.Logger
 	Token string // "" lets everyone read
+	// Closures is for $closure, which has to keep something. Without it, nothing can be changed.
+	Closures *pgxpool.Pool
 	// Release is the version of this program.
 	Release string
 	started time.Time
@@ -65,6 +67,15 @@ func (s *Server) Handler() http.Handler {
 	} {
 		mux.Handle("GET "+path, s.answer(h))
 		mux.Handle("POST "+path, s.answer(h))
+	}
+	for _, path := range []string{"/fhir/$closure", "/fhir/ConceptMap/$closure"} { // FHIR names both
+		if s.Closures != nil {
+			mux.Handle("POST "+path, s.with(s.Closures, answer.InToChange, closure))
+			continue
+		}
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
+			s.problem(w, &answer.Problem{Status: 422, Code: "not-supported", Text: "this server was started without $closure; the option is serve -closure"})
+		})
 	}
 	mux.Handle("GET /fhir/CodeSystem", s.answer(searchCodeSystems))
 	mux.Handle("GET /fhir/ValueSet", s.answer(search("ValueSet")))
@@ -132,7 +143,11 @@ func (s *Server) allowed(r *http.Request) bool {
 	return strings.EqualFold(kind, "Bearer") && subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-func (s *Server) answer(h handler) http.Handler {
+func (s *Server) answer(h handler) http.Handler { return s.with(s.DB, answer.In, h) }
+
+type run func(context.Context, *pgxpool.Pool, *load.Sent, func(*answer.Tx) error) error
+
+func (s *Server) with(db *pgxpool.Pool, in run, h handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.allowed(r) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -151,7 +166,7 @@ func (s *Server) answer(h handler) http.Handler {
 			sent, err = answer.Read(ctx, p.sent)
 		}
 		if err == nil {
-			err = answer.In(ctx, s.DB, sent, func(t *answer.Tx) error {
+			err = in(ctx, db, sent, func(t *answer.Tx) error {
 				var err error
 				if t.Choice, err = p.choice(); err != nil {
 					return err
