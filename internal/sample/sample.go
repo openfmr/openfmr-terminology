@@ -35,6 +35,7 @@ type SNOMED struct {
 	Extra    int    // more concepts at the end, to have a newer release
 	Circle   bool   // three concepts are each above the other
 	Outside  bool   // one relationship leads out of the release
+	Rules    bool   // with rules for codes that are made of several codes, see [SNOMED.rules]
 	Maps     bool   // with maps to and from other code systems, and what to use for old concepts
 }
 
@@ -173,7 +174,54 @@ func (s SNOMED) Write(dir string) (err error) {
 			return err
 		}
 	}
+	if s.Rules {
+		for _, c := range []string{Attributes, Side, Strength} {
+			concept(c, 1, "Made-up "+map[string]string{Attributes: "attribute", Side: "side", Strength: "strength"}[c], "attribute")
+		}
+		relate(Attributes, isA, root, 0)
+		for _, c := range []string{site, Side, Strength} {
+			relate(c, isA, Attributes, 0)
+		}
+		if err := s.rules(dir, refset); err != nil {
+			return err
+		}
+	}
 	line("module", "00000000-0000-4000-9000-000000000001", s.Date, 1, core, "900000000000534007", model, s.Date, s.Date)
+	return nil
+}
+
+// Attributes is above all attributes. Side and Strength are made-up ones.
+const Attributes = "410662002"
+
+var Site, Side, Strength = site, ID(80_000_004, "10"), ID(80_000_005, "10")
+
+// rules writes what the attributes are for. Site is in groups and has any made-up finding, Side is never
+// in a group and only once, and Strength has a number above 0. Site is for
+// what is under 4, Side for what is under 1, and Strength for the members of 0.
+func (s SNOMED) rules(dir, head string) error {
+	const mandatory, optional, all, before, after = "723597001", "723598006", "723596005", "723594008", "723595009"
+	first, second := ID(4, "10"), ID(1, "10")
+	any := "<< " + root + " |Made-up root|"
+	for name, f := range map[string]struct {
+		set, columns string
+		rows         [][]string
+	}{
+		"cissccRefset_MRCMAttributeDomain": {"723561005", "domainId\tgrouped\tattributeCardinality\tattributeInGroupCardinality\truleStrengthId\tcontentTypeId", [][]string{
+			{site, first, "1", "0..*", "0..1", mandatory, all}, {Strength, ID(0, "10"), "1", "0..*", "0..1", mandatory, all},
+			{Side, second, "0", "0..1", "0..1", mandatory, all}, {Side, ID(2, "10"), "0", "0..1", "0..0", optional, all}}},
+		"ssccRefset_MRCMAttributeRange": {"723562003", "rangeConstraint\tattributeRule\truleStrengthId\tcontentTypeId", [][]string{
+			{site, any, "", mandatory, after}, {site, "< " + ID(19, "10"), "", mandatory, before},
+			{Side, "<< " + ID(3, "10") + " OR << " + ID(99_999_998, "10"), "", mandatory, all}, {Strength, "dec(>#0..)", "", mandatory, all}}},
+	} {
+		text := head + "\t" + f.columns + "\r\n"
+		for i, r := range f.rows {
+			text += fmt.Sprintf("00000000-0000-4000-9000-%s%03d\t%s\t1\t%s\t%s\t%s\r\n", f.set, i, s.Date, core, f.set, strings.Join(r, "\t"))
+		}
+		file := filepath.Join(dir, "Snapshot", "Refset", "Metadata", "der2_"+name+"Snapshot_XX1000999_"+s.Date+".txt")
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

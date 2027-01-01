@@ -58,8 +58,21 @@ func (b *builder) ecl(text string, v Version) (string, error) {
 		}
 		return "", err
 	}
+	return b.eclOf(e, v)
+}
+
+func (b *builder) eclOf(e ecl.Expr, v Version) (string, error) {
+	x, err := b.eclBuilder(e, v)
+	if err != nil {
+		return "", err
+	}
+	return x.in(e, "c.id")
+}
+
+// eclBuilder finds the concepts that an expression names.
+func (b *builder) eclBuilder(e ecl.Expr, v Version) (*eclBuilder, error) {
 	if v.URL != snomed || v.Hierarchy != "is-a" {
-		return "", unsupported("ECL is only for SNOMED CT")
+		return nil, unsupported("ECL is only for SNOMED CT")
 	}
 	x := &eclBuilder{b: b, v: v, ids: map[string]int32{}, size: &b.parts, full: map[string]bool{}, named: map[string]string{}}
 	codes := map[string]bool{}
@@ -70,17 +83,17 @@ func (b *builder) ecl(text string, v Version) (string, error) {
 	}
 	rows, err := b.t.query(fmt.Sprintf("SELECT code, id FROM concept_l%d WHERE load_id = $1 AND version_id = $2 AND code = ANY($3)", v.LoadID), v.LoadID, v.ID, list)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var code string
 	var id int32
 	if _, err := pgx.ForEachRow(rows, []any{&code, &id}, func() error { x.ids[code] = id; return nil }); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(x.ids) < len(codes) {
-		return "", notKnown("the ECL expression has a concept that is not in the loaded version of SNOMED CT")
+		return nil, notKnown("the ECL expression has a concept that is not in the loaded version of SNOMED CT")
 	}
-	return x.in(e, "c.id")
+	return x, nil
 }
 
 // collect finds all concepts that an expression names.

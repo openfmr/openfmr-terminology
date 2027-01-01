@@ -93,7 +93,7 @@ A question can bring its own code systems, value sets and maps, each in a parame
 |---|---|
 | `404` | The code system, the value set or the version that was named is not loaded |
 | `422` | Not all codes of that code system are loaded. SNOMED CT with fewer than 300,000 concepts counts as a part |
-| | The code is made of several codes, as SNOMED CT and ICD-11 allow |
+| | The code is made of several codes, and the files don't show the answer, see [below](#codes-made-of-several-codes). Those of ICD-11 are not supported |
 | | The code is not in the version that answers, but in another one that is loaded |
 | | ICD-10: the file says that a category can have more characters, but not which |
 | | LOINC: groups (`LG…`), and parts or answers if their files were missing |
@@ -181,6 +181,24 @@ curl -G http://127.0.0.1:8170/fhir/ValueSet/\$expand --data-urlencode 'url=http:
 - `*` as an attribute means every attribute, but not `|Is a|`.
 - A relationship outside of a group (group 0) counts as a group of its own, as SNOMED International's editorial guide says, but only if the group asks for it. So `X: { [0..0] A = B }` needs a real group without such an A.
 - A filter on names may look at 100,000 names one by one. Above that, the answer is `422`.
+
+## Codes made of several codes
+
+SNOMED CT can describe what has no code of its own, such as a disease with the exact place where it is (postcoordination):
+
+```
+DISEASE:{PLACE=LIVER}
+```
+
+`$validate-code`, `$lookup`, `$subsumes` and value sets understand such codes. The release itself says what may go together, in its *machine readable concept model* (MRCM).
+
+- **No** means that it does not follow the grammar, has a code that does not exist, or breaks a mandatory rule of the release. Rules that the release calls optional are not checked.
+- **What it is called** is made from the names of its parts, as in `CODE|name|:{CODE|name|=CODE|name|}`. The names in the code itself are not checked.
+- **What is under what** is worked out from the relationships and definitions in the files. That one is under the other can be shown this way, but not that it isn't. So `$subsumes` never answers `not-subsumed` for such codes, but `422`.
+- **In value sets**, `is-a`, `descendent-of`, lists, reference sets, `expressions` and ECL work, if the answer is certain. For `<!`, `>`, filters in `{{ }}`, and `[0..1]` in ECL it is `422`.
+- With a code that is no longer active in it, the answer is `422`.
+- `$expand` can't list them. A value set that names one is refused.
+- **A release that was loaded before this was supported must be loaded again**, because its rules were not kept. Until then, the answer is `422`.
 
 ## Search
 

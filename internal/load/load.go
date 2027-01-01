@@ -107,6 +107,7 @@ type version struct {
 	id       int32
 	concepts int
 	has      map[string]bool // the properties
+	rules    *source.Rules
 }
 
 type loader struct {
@@ -396,9 +397,9 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, meanings, supplements, supplements_version, global, searchable, mapped)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, true)`,
-				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...), v.Meanings, v.Supplements, v.SupplementsVersion, v.Global)
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, meanings, supplements, supplements_version, global, rules, searchable, mapped)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, true, true)`,
+				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...), v.Meanings, v.Supplements, v.SupplementsVersion, v.Global, v.rules)
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
 				return already(v.System)
@@ -699,6 +700,8 @@ func (l *loader) Member(refset, code string) error {
 	l.members[key] = struct{}{}
 	return l.put(tableMember, l.id, r, c)
 }
+
+func (l *loader) Rules(r source.Rules) { l.versions[len(l.versions)-1].rules = &r }
 
 func (l *loader) Resource(r source.Resource) error {
 	if !utf8.Valid(r.JSON) || !source.CheckText(r.URL) || !source.CheckText(r.Version) {

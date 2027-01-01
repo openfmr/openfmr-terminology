@@ -162,6 +162,10 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 		}
 	}
 	want := func(p string) bool { return len(wanted) == 0 && p != "child" || slices.Contains(wanted, p) }
+	if c.made != nil { // the files say nothing about it
+		text, err := t.Display(Result{Concept: c, Version: v}, languages)
+		return Details{Concept: *c, Version: v, Display: text}, err
+	}
 	all, err := t.names(v, []int32{c.ID})
 	if err != nil {
 		return Details{}, err

@@ -36,7 +36,13 @@ This is on purpose, because a "no" here means that the code is certainly wrong:
 
 ## SNOMED CT
 
-The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, this server gave HL7's answer 204 times in the SNOMED CT tests: 147 lists, 49 times yes or no, and 8 times how two codes relate. It never said yes where HL7 says no, or no where HL7 says yes. In one more list there was one concept more, because it was added to the files after the tests were published. It refused 139 questions that HL7 has an answer for, most because of codes made of several codes. 8 answers of `$lookup` were not compared.
+The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, this server gave HL7's answer 258 times in the SNOMED CT tests: 149 lists, 85 times yes or no, and 24 times how two codes relate. It refused 79 questions that HL7 has an answer for. 12 answers of `$lookup` were not compared.
+
+The answers differed 3 times:
+
+- **The left side of the liver.** HL7 says no, because the liver is not in the list of what has a left and a right side. The release calls this rule optional, so the answer here is yes.
+- **A wrong `display`** is a yes here, as above.
+- One list had one concept more, because it was added to the files after the tests were published.
 
 ## Run them
 

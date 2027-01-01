@@ -212,8 +212,9 @@ func TestCodes(t *testing.T) {
 		{"yes", sct, right},
 		{"yes", sct, sample.ID(49, "10")}, // inactive, but it exists
 		{"no", sct, "1234567890"},
-		{"422 not-supported", sct, right + ":" + right + "=" + right},
-		{"422 not-supported", sct, right + " |Made-up|"},
+		{"422 incomplete", sct, right + ":" + right + "=" + right}, // without the rules for these
+		{"yes", sct, right + " |Made-up|"},
+		{"no", sct, right + ":"}, {"no", sct, "abc"},
 		{"yes", "http://loinc.org", "99901-1"},
 		{"no", "http://loinc.org", "99901-2"},
 		{"yes", "http://loinc.org", "lp999001-1"}, // LOINC ignores capital letters
@@ -751,7 +752,10 @@ func TestTokenLogsAndLimits(t *testing.T) {
 			t.Errorf("%q: %s, not %s", header, got, want)
 		}
 	}
-	if got := ask("Bearer "+token, "secret:words"); got != "422 not-supported" {
+	if got := ask("Bearer "+token, "secret:words"); got != "no" {
+		t.Error(got)
+	}
+	if got := ask("Bearer "+token, right+":"+right+"="+right); got != "422 incomplete" {
 		t.Error(got)
 	}
 	for _, s := range []string{right, "secret", token, "snomed"} {

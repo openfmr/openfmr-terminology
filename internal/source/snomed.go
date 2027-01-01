@@ -397,7 +397,10 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		}
 	}
 
-	if err := out.Stage("reading the reference sets", sizes(refsets)); err != nil {
+	if err := out.Stage("reading the reference sets", sizes(refsets, mrcm(refsets))); err != nil {
+		return err
+	}
+	if err := rules(s, refsets, out); err != nil {
 		return err
 	}
 	strange := 0
@@ -436,6 +439,83 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 	}
 	if strange > 0 {
 		out.Note("%d members belong to reference sets that are not in the release, and were left out", strange)
+	}
+	return nil
+}
+
+// mrcm returns the files that have rules. They are read twice, because the rules are reference sets too.
+func mrcm(refsets []archive.File) (list []archive.File) {
+	for _, f := range refsets {
+		if strings.Contains(strings.ToLower(path.Base(f.Name)), "mrcm") {
+			list = append(list, f)
+		}
+	}
+	return list
+}
+
+// rules reads the MRCM.
+func rules(s *archive.Set, refsets []archive.File, out Out) error {
+	const (
+		mandatory   = "723597001"
+		all         = "723596005" // content that the rule is for
+		expressions = "723595009"
+	)
+	found := Rules{Domains: map[string]string{}}
+	most := func(cardinality string) (int, error) {
+		_, n, ok := strings.Cut(cardinality, "..")
+		if n == "*" {
+			return -1, nil
+		}
+		x, err := strconv.ParseUint(n, 10, 16)
+		if err != nil || !ok {
+			return 0, errors.New("the cardinality is not valid")
+		}
+		return int(x), nil
+	}
+	uses, ranges := false, false
+	for _, f := range mrcm(refsets) {
+		kind, need := strings.ToLower(path.Base(f.Name)), []string{"active", "referencedComponentId"}
+		var read func(row) error
+		switch {
+		case strings.Contains(kind, "mrcmattributedomain"):
+			uses, need = true, append(need, "domainId", "grouped", "attributeCardinality", "attributeInGroupCardinality", "ruleStrengthId", "contentTypeId")
+			read = func(r row) error {
+				u := Use{Attribute: strings.Clone(r.get("referencedComponentId")), Domain: strings.Clone(r.get("domainId")), Grouped: r.get("grouped") == "1"}
+				var err error
+				if u.Most, err = most(r.get("attributeCardinality")); err == nil {
+					u.InGroup, err = most(r.get("attributeInGroupCardinality"))
+				}
+				found.Uses = append(found.Uses, u)
+				return err
+			}
+		case strings.Contains(kind, "mrcmattributerange"):
+			ranges, need = true, append(need, "rangeConstraint", "ruleStrengthId", "contentTypeId")
+			read = func(r row) error {
+				found.Ranges = append(found.Ranges, Range{strings.Clone(r.get("referencedComponentId")), strings.Clone(r.get("rangeConstraint")), r.get("contentTypeId") == expressions})
+				return nil
+			}
+		case strings.Contains(kind, "mrcmdomain"):
+			need = append(need, "domainConstraint")
+			read = func(r row) error {
+				found.Domains[strings.Clone(r.get("referencedComponentId"))] = strings.Clone(r.get("domainConstraint"))
+				return nil
+			}
+		default:
+			continue
+		}
+		err := lines(s, f, tab, need, func(r row) error {
+			if r.get("active") != "1" || r.has("ruleStrengthId") && r.get("ruleStrengthId") != mandatory ||
+				r.has("contentTypeId") && r.get("contentTypeId") != all && r.get("contentTypeId") != expressions {
+				return nil
+			}
+			return read(r)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if uses && ranges {
+		out.Rules(found)
 	}
 	return nil
 }

@@ -9,6 +9,8 @@
 
 7. **Started: [the HL7 terminology tests](hl7-tests.md).** Definitions in the question and supplements work.
 
-Later: codes made of several codes, `$closure`, syndication, R5 and XML.
+8. **Done: codes of SNOMED CT that are made of several codes**, checked with the rules of the release. Listing them, and those of ICD-11, are not supported yet.
+
+Later: `$closure`, syndication, R5 and XML.
 
 Not planned: authoring, description logic, a general FHIR server, and hosting anyone's code systems.

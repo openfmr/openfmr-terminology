@@ -91,6 +91,8 @@ type Out interface {
 	Parent(child, parent string) error
 	Relation(Relation) error
 	Member(refset, code string) error
+	// Rules says what may be in codes that are made of several codes.
+	Rules(Rules)
 	Resource(Resource) error
 	// Map starts a map and returns its number, for Mapping.
 	Map(Map) (int, error)
@@ -99,6 +101,29 @@ type Out interface {
 	LeavesOut() bool
 	// Note adds a line to the report of the load.
 	Note(format string, args ...any)
+}
+
+// Rules are those of SNOMED CT's machine readable concept model (MRCM) that every expression must follow.
+// An attribute without rules is one of which nobody can say where it may be.
+type Rules struct {
+	Uses   []Use
+	Ranges []Range
+	// Domains has the ECL expressions that say what is in a domain.
+	Domains map[string]string
+}
+
+// Use says that an attribute may be used for the concepts of a domain.
+type Use struct {
+	Attribute, Domain string
+	Grouped           bool
+	Most, InGroup     int // how often, in all and in one group, or -1
+}
+
+// Range is an ECL expression for the values of an attribute, or one for numbers such as dec(>#0..).
+type Range struct {
+	Attribute, Values string
+	// Expressions says that it is only for codes that are made of several codes. It comes first.
+	Expressions bool
 }
 
 // Options say what the files can't.

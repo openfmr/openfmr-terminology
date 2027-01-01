@@ -250,6 +250,8 @@ type Concept struct {
 	ID                        int32
 	Code, Display             string
 	Inactive, Abstract, Place bool
+
+	made *made // if it is made of several codes. Then ID is -1
 }
 
 func (t *Tx) find(v Version, where string, code string) (*Concept, error) {
@@ -270,6 +272,9 @@ func (t *Tx) lookup(v Version, named bool, code string) (*Concept, error) {
 	if code == "" || len(code) > 1000 || strings.IndexByte(code, 0) >= 0 {
 		return nil, invalid("the code is empty or not valid")
 	}
+	if v.URL == snomed && strings.Trim(code, "0123456789") != "" {
+		return t.make(v, named, code)
+	}
 	c, err := t.find(v, "code = $3", code)
 	if err != nil {
 		return nil, err
@@ -289,8 +294,8 @@ func (t *Tx) lookup(v Version, named bool, code string) (*Concept, error) {
 		return c, nil
 	}
 	switch {
-	case v.URL == snomed && strings.Trim(code, "0123456789") != "", v.URL == icd11 && strings.ContainsAny(code, "&/"):
-		return nil, unsupported("codes made of several codes are not supported yet")
+	case v.URL == icd11 && strings.ContainsAny(code, "&/"):
+		return nil, unsupported("codes of ICD-11 that are made of several codes are not supported yet")
 	case v.Content != "complete":
 		return nil, notKnown("the code was not found, but not all codes of this code system are loaded")
 	}
@@ -373,6 +378,11 @@ func (t *Tx) HasName(r Result, text string, languages []string) (has, fits bool,
 	if check(r.Concept.Display, r.Version.Language); fits {
 		return
 	}
+	if r.Concept.made != nil {
+		text, err := t.Display(r, languages)
+		check(text, "")
+		return has, fits, err
+	}
 	names, err := t.names(r.Version, []int32{r.Concept.ID})
 	for _, n := range names[r.Concept.ID] {
 		check(n.Text, n.Language)
@@ -384,6 +394,9 @@ func (t *Tx) HasName(r Result, text string, languages []string) (has, fits bool,
 func (t *Tx) Display(r Result, languages []string) (string, error) {
 	if len(languages) == 0 {
 		return r.Concept.Display, nil
+	}
+	if r.Concept.made != nil {
+		return r.Concept.made.display(languages)
 	}
 	names, err := t.names(r.Version, []int32{r.Concept.ID})
 	return display(r.Version, r.Concept.Display, names[r.Concept.ID], languages), err
@@ -403,6 +416,9 @@ func (t *Tx) Subsumes(url, version, a, b string) (string, error) {
 		if both[i] == nil {
 			return "", missing("one of the codes does not exist in this version of the code system")
 		}
+	}
+	if both[0].made != nil || both[1].made != nil {
+		return t.compare(v, both[0], both[1])
 	}
 	if both[0].ID == both[1].ID {
 		return "equivalent", nil

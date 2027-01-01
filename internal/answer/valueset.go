@@ -198,6 +198,7 @@ type builder struct {
 	t       *Tx
 	args    []any
 	parts   int
+	open    bool // it also has codes that are made of several codes, and nobody can list them all
 	partial bool // it needs facts that may be missing, because not all codes are loaded
 }
 
@@ -482,6 +483,10 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 	if v.URL == snomed && f.Property == "constraint" && f.Op == "=" {
 		return b.ecl(f.Value, v)
 	}
+	if v.URL == snomed && f.Property == "expressions" && f.Op == "=" && (f.Value == "true" || f.Value == "false") {
+		b.open = b.open || f.Value == "true"
+		return "true", nil // it says nothing about the codes in the files
+	}
 	concept := f.Property == "concept" || f.Property == "code"
 	// code finds the code in the filter. A set made with a code that is not there can't be understood.
 	code := func() (int32, error) {
@@ -756,6 +761,20 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 			result = Result{Why: "this code does not exist in the code system", Reason: NoCode, Version: v}
 			continue
 		}
+		if c.made != nil {
+			is, err := c.made.in(&builder{t: t}, s, nil)
+			switch {
+			case err != nil:
+				return Result{}, err
+			case is == yes:
+				return Result{Yes: true, Concept: c, Version: v}, nil
+			case is == maybe || v.Content != "complete":
+				doubt = notKnown("the code is made of several codes, and what is loaded does not show whether it is in the value set")
+			default:
+				result = Result{Why: "this code is not in the value set", Reason: NotInSet, Concept: c, Version: v}
+			}
+			continue
+		}
 		q := &builder{t: t}
 		condition, err := q.set(s, v, nil)
 		if err != nil {
@@ -908,7 +927,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 			quick = one(short, condition+" AND NOT c.inactive AND NOT c.abstract")
 		}
 		page.Versions = append(page.Versions, v)
-		page.Open = page.Open || len(v.Unsure) > 0
+		page.Open = page.Open || len(v.Unsure) > 0 || b.open
 	}
 	if len(from) == 0 {
 		page.Total = 0
@@ -975,7 +994,8 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 // knowsAll checks the codes that a value set names one by one. One that may exist although it is not in
 // the version would be missing from the list without a word.
 func (t *Tx) knowsAll(x *origin) error {
-	if len(x.listed) == 0 || len(x.version.Unsure) == 0 && len(t.added[x.version.URL]) == 0 {
+	made := x.version.URL == snomed && slices.ContainsFunc(x.listed, func(c string) bool { return strings.Trim(c, "0123456789") != "" })
+	if len(x.listed) == 0 || len(x.version.Unsure) == 0 && len(t.added[x.version.URL]) == 0 && !made {
 		return nil
 	}
 	rows, err := t.query(fmt.Sprintf("SELECT l.one FROM unnest($1::text[]) l(one) WHERE NOT EXISTS (SELECT FROM concept_l%d c WHERE c.version_id = $2 AND lower(c.code) = lower(l.one)) LIMIT 200", x.version.LoadID), x.listed, x.version.ID)
@@ -987,7 +1007,10 @@ func (t *Tx) knowsAll(x *origin) error {
 		return err
 	}
 	for _, code := range absent {
-		_, err := t.lookup(x.version, true, code)
+		c, err := t.lookup(x.version, true, code)
+		if c != nil {
+			return unsupported("the value set lists a code that is made of several codes, and such codes can't be listed yet")
+		}
 		var p *Problem
 		if errors.As(err, &p) {
 			return notKnown("the value set lists a code of which nobody can say whether it exists, so its codes can't be listed")
