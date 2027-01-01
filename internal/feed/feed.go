@@ -51,11 +51,12 @@ type Entry struct {
 	Needs                      []string // the versions of other releases that this one builds on
 	Format                     string   // for loading, or ""
 	Why                        string   // why it can't be loaded
+	Rights                     string   // what the publisher says about them
+	Size                       int64    // of the file, as the list says
 
-	href   string
-	length int64
-	sum    string
-	hash   func() hash.Hash
+	href string
+	sum  string
+	hash func() hash.Hash
 }
 
 // Checked reports whether the list has a checksum for the file.
@@ -78,6 +79,7 @@ type atom struct {
 	Entry   []struct {
 		Title     string `xml:"http://www.w3.org/2005/Atom title"`
 		Published string `xml:"http://www.w3.org/2005/Atom published"`
+		Rights    string `xml:"http://www.w3.org/2005/Atom rights"`
 		Link      []struct {
 			Rel    string `xml:"rel,attr"`
 			Href   string `xml:"href,attr"`
@@ -150,12 +152,14 @@ func Read(ctx context.Context, address string, a Access) (*Feed, error) {
 	}
 	f.Title = line(in.Title)
 	for _, x := range in.Entry {
-		e := Entry{Title: line(x.Title), Item: line(x.Item), Version: line(x.Version)}
+		e := Entry{Title: line(x.Title), Item: line(x.Item), Version: line(x.Version), Rights: line(x.Rights)}
 		if len(x.Category) > 0 {
 			e.Kind = line(x.Category[0].Term)
 		}
 		for _, n := range x.Needs {
-			e.Needs = append(e.Needs, line(n))
+			if n = line(n); n != "" {
+				e.Needs = append(e.Needs, n)
+			}
 		}
 		if m := dated.FindStringSubmatch(e.Version); m != nil {
 			e.Date = m[1]
@@ -168,7 +172,7 @@ func Read(ctx context.Context, address string, a Access) (*Feed, error) {
 				continue
 			}
 			files++
-			e.href, e.length = l.Href, l.Length
+			e.href, e.Size = l.Href, l.Length
 			switch {
 			case l.SHA256 != "":
 				e.sum, e.hash = l.SHA256, sha256.New
@@ -204,7 +208,7 @@ func line(s string) string {
 		return r
 	}, s)), " ")
 	if r := []rune(s); len(r) > 500 {
-		s = string(r[:500])
+		s = string(r[:500]) + "…"
 	}
 	return s
 }
@@ -270,7 +274,7 @@ func (f *Feed) Download(ctx context.Context, e Entry, folder string, progress fu
 	if err := safe(u); err != nil {
 		return "", err
 	}
-	if e.length > MaxFile {
+	if e.Size > MaxFile {
 		return "", errors.New("the file is too large")
 	}
 	body, err := f.get(ctx, u)
@@ -303,7 +307,7 @@ func (f *Feed) Download(ctx context.Context, e Entry, folder string, progress fu
 		to = io.MultiWriter(out, sum)
 	}
 	if progress != nil {
-		to = io.MultiWriter(to, &count{total: e.length, tell: progress})
+		to = io.MultiWriter(to, &count{total: e.Size, tell: progress})
 	}
 	n, err := io.Copy(to, io.LimitReader(in, MaxFile+1))
 	switch {
@@ -313,7 +317,7 @@ func (f *Feed) Download(ctx context.Context, e Entry, folder string, progress fu
 		return "", errors.New("the file is too large")
 	case sum != nil && !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), strings.TrimSpace(e.sum)):
 		return "", errors.New("the file is not the one in the list: the checksum is different")
-	case sum == nil && e.length > 0 && n != e.length:
+	case sum == nil && e.Size > 0 && n != e.Size:
 		return "", errors.New("the file is not the one in the list: the length is different")
 	}
 	return out.Name(), out.Close()

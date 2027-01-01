@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/openfmr/openfmr-terminology/internal/answer"
+	"github.com/openfmr/openfmr-terminology/internal/feed"
 	"github.com/openfmr/openfmr-terminology/internal/load"
 	"github.com/openfmr/openfmr-terminology/internal/store"
 )
@@ -38,6 +39,9 @@ type Server struct {
 	Login *Login
 	// UploadDir is where files wait until they are loaded. "" is the usual folder for temporary files.
 	UploadDir string
+	// Feed is the address of a publisher's list of releases, or "", and Access is what the publisher needs.
+	Feed   string
+	Access feed.Access
 
 	sessions sessions
 	job      job
@@ -48,8 +52,37 @@ type Server struct {
 type job struct {
 	mu      sync.Mutex
 	busy    bool
+	stage   string // what it does before the load starts, with how far it is
+	done    int64
+	total   int64
+	cancel  context.CancelFunc
 	said    string // what went wrong with the last one, if it did not get as far as the list of loads
 	running sync.WaitGroup
+}
+
+func (j *job) tell(stage string, done, total int64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.stage, j.done, j.total = stage, done, total
+}
+
+// begin takes the only place for a load, if it is free. end gives it back.
+func (s *Server) begin(ctx context.Context) (_ context.Context, end func(said string), ok bool) {
+	s.job.mu.Lock()
+	defer s.job.mu.Unlock()
+	if s.job.busy {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.job.busy, s.job.said, s.job.stage, s.job.cancel = true, "", "", cancel
+	s.job.running.Add(1)
+	return ctx, func(said string) {
+		cancel()
+		s.job.mu.Lock()
+		s.job.busy, s.job.said, s.job.stage = false, said, ""
+		s.job.mu.Unlock()
+		s.job.running.Done()
+	}, true
 }
 
 // Wait waits for a load to end.
@@ -66,6 +99,13 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 			return min(100, done*100/total)
 		},
 		"formats": func() []format { return formats },
+		"feed":    func() bool { return s.Feed != "" },
+		"size": func(n int64) string {
+			if n <= 0 {
+				return "unknown"
+			}
+			return fmt.Sprintf("%.1f\u00a0MB", float64(n)/1e6)
+		},
 	}).ParseFS(files, "pages.html"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
@@ -87,6 +127,12 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 		"POST /load/{format}": func(w http.ResponseWriter, r *http.Request, who string) {
 			s.upload(ctx, w, r, who)
 		},
+		"GET /feed":         s.offers,
+		"GET /feed/release": s.confirmOffer,
+		"POST /feed/release": func(w http.ResponseWriter, r *http.Request, who string) {
+			s.loadOffer(ctx, w, r, who)
+		},
+		"POST /feed/stop":     s.stopDownload,
 		"POST /remove/{load}": s.remove,
 		"POST /stop/{load}":   s.stop,
 		"POST /default":       s.choose,
@@ -258,7 +304,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, who string) {
 		return
 	}
 	s.job.mu.Lock()
-	busy, said := s.job.busy, s.job.said
+	busy, said, stage, done, total := s.job.busy, s.job.said, s.job.stage, s.job.done, s.job.total
 	s.job.mu.Unlock()
 	var running, ended []store.Load
 	for _, l := range loads {
@@ -273,7 +319,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, who string) {
 		failed = &ended[0]
 	}
 	s.show(w, 200, "home", page{Title: "Code systems", Who: who, Refresh: busy || len(running) > 0, Body: map[string]any{
-		"Starting": busy && len(running) == 0, "Said": said, "Failed": failed, "Running": running, "Systems": systems, "Maps": maps, "Ended": ended}})
+		"Starting": busy && len(running) == 0, "Stage": stage, "Done": done, "Total": total, "Said": said, "Failed": failed, "Running": running, "Systems": systems, "Maps": maps, "Ended": ended}})
 }
 
 func (s *Server) number(w http.ResponseWriter, r *http.Request, who string) (int32, bool) {

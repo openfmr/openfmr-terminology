@@ -24,13 +24,14 @@ func adminCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	listen := f.String("listen", "127.0.0.1:8180", "address and port")
 	test := f.Bool("test-login", false, "let everyone on this computer in, without a login server")
 	uploads := f.String("upload-dir", "", "folder where files wait until they are loaded; the folder for temporary files if empty")
+	list := f.String("feed", "", "address of a publisher's list of releases, to load from it on the page")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() > 0 {
 		return errors.New("admin has only options")
 	}
-	s := &admin.Server{Log: slog.New(slog.NewJSONHandler(logs, nil)), UploadDir: *uploads}
+	s := &admin.Server{Log: slog.New(slog.NewJSONHandler(logs, nil)), UploadDir: *uploads, Feed: *list, Access: access()}
 	get := func(name string) string { return os.Getenv("OPENFMR_TERMINOLOGY_ADMIN_" + name) }
 	issuer := get("ISSUER")
 	switch {

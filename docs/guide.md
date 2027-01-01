@@ -46,6 +46,7 @@ openfmr-terminology admin
 - One file is loaded at a time. If you stop the program, a load that it runs is undone.
 - Who confirmed the rights for a file is saved with the load. The log says who loaded, chose, stopped and removed something.
 - After 8 hours, or when the program restarts, everyone logs in again. Someone whom you take off the list stays in until the program restarts, and it must restart to read the list.
+- **To load from a publisher's list on the page**, start it with `-feed ADDRESS`, and set the user and password as for the [command](#releases-from-a-publishers-list). Only this one list can be used, and nobody can enter another address in the browser.
 - Loading a table with a second file for its hierarchy, or only some lines of it, works only with the command.
 
 ## Releases from a publisher's list
@@ -88,7 +89,7 @@ bin/openfmr-terminology load snomed -complete -with data/sample/snomed-20260101 
 - **It must be exactly the version that the extension was made for.** The files say which one that is, and any other is refused. If a further release is missing, the error names it. `-with` can be repeated.
 - If both have the same row, the newer one counts.
 - If a publisher offers a complete edition, with the international content in it, load that alone.
-- The admin page takes only one file, so it can't do this yet.
+- On the admin page, the form for SNOMED CT has a field for what an extension builds on. Both files together may have 8 GB.
 
 ## Connect the OpenFMR engine
 

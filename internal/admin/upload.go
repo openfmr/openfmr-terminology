@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -51,7 +53,7 @@ var (
 )
 
 var formats = []format{
-	{"snomed", "SNOMED CT", "The zip of a complete edition in the format RF2. With only a part of SNOMED CT, codes that are not in it are \"not known\"", ".zip", []field{
+	{"snomed", "SNOMED CT", "The zip of a complete edition in the format RF2, or of an extension together with what it builds on. With only a part of SNOMED CT, codes that are not in it are \"not known\"", ".zip", []field{
 		languageField,
 		{"maps", "Code systems of simple maps", "One in each line: the number of the reference set, =, and the address of the code system. You can leave this empty", false, func(o *source.Options, v string) error {
 			for line := range strings.Lines(v) {
@@ -111,24 +113,12 @@ func (s *Server) upload(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	s.job.mu.Lock()
-	busy := s.job.busy
-	if !busy {
-		s.job.busy, s.job.said = true, ""
-		s.job.running.Add(1)
-	}
-	s.job.mu.Unlock()
-	if busy {
+	ctx, end, ok := s.begin(ctx)
+	if !ok {
 		s.fail(w, who, http.StatusConflict, "Another file is being loaded. Wait until it is done.")
 		return
 	}
 	started := false
-	end := func(said string) {
-		s.job.mu.Lock()
-		s.job.busy, s.job.said = false, said
-		s.job.mu.Unlock()
-		s.job.running.Done()
-	}
 	defer func() {
 		if !started {
 			end("")
@@ -149,13 +139,12 @@ func (s *Server) upload(ctx context.Context, w http.ResponseWriter, r *http.Requ
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	file, options, err := receive(r, f, dir)
+	file, with, options, err := receive(r, f, dir)
 	if err == nil {
 		err = ctx.Err()
 	}
-	var set *archive.Set
 	if err == nil {
-		set, err = archive.Open(file)
+		err = check(append([]string{file}, with...))
 	}
 	if err != nil {
 		s.fail(w, who, http.StatusBadRequest, said(err))
@@ -163,28 +152,66 @@ func (s *Server) upload(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 	started = true
 	s.Log.Info("a load was started", "format", f.Name, "by", who)
-	go func() {
-		text := ""
-		// First of all that is deferred, so that the folder is gone when someone sees the end.
-		defer func() { end(text) }()
-		defer os.RemoveAll(dir)
-		defer set.Close()
-		defer func() {
-			if recover() != nil {
-				s.Log.Error("the program has a mistake", "route", "load")
-				text = "The program has a mistake."
-			}
-		}()
-		r, err := load.Run(ctx, s.DB, set, load.Options{Format: f.Name, File: filepath.Base(file), ConfirmedBy: who, Source: options})
+	go s.background(end, dir, func() error {
+		return s.load(ctx, file, with, load.Options{Format: f.Name, File: filepath.Base(file), ConfirmedBy: who, Source: options})
+	})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// check finds out whether files can be opened, while the person still looks at the form.
+func check(names []string) error {
+	for _, name := range names {
+		set, err := archive.Open(name)
 		if err != nil {
-			// The reason can name codes, so it is only on the page.
-			s.Log.Warn("a load did not work", "load", r.Load)
-			if r.Load == 0 {
-				text = said(err)
-			}
+			return err
+		}
+		set.Close()
+	}
+	return nil
+}
+
+// background does a job, removes its folder and then lets others begin.
+func (s *Server) background(end func(string), dir string, do func() error) {
+	text := ""
+	// First of all that is deferred, so that the folder is gone when someone sees the end.
+	defer func() { end(text) }()
+	defer os.RemoveAll(dir)
+	defer func() {
+		if recover() != nil {
+			s.Log.Error("the program has a mistake", "route", "load")
+			text = "The program has a mistake."
 		}
 	}()
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	if err := do(); err != nil {
+		text = said(err)
+	}
+}
+
+// load loads a file, and returns an error only if that did not get as far as the list of loads.
+func (s *Server) load(ctx context.Context, file string, with []string, o load.Options) error {
+	set, err := archive.Open(file)
+	if err != nil {
+		return err
+	}
+	defer set.Close()
+	for _, name := range with {
+		one, err := archive.Open(name)
+		if err != nil {
+			return err
+		}
+		defer one.Close()
+		o.Source.With = append(o.Source.With, one)
+	}
+	r, err := load.Run(ctx, s.DB, set, o)
+	if err == nil {
+		return nil
+	}
+	// The reason can name codes, so it is only on the page.
+	s.Log.Warn("a load did not work", "load", r.Load)
+	if r.Load == 0 {
+		return err
+	}
+	return nil
 }
 
 // problem is a mistake that the person who sent the form can correct.
@@ -206,67 +233,92 @@ func said(err error) string {
 	return "The file could not be loaded: " + err.Error()
 }
 
-// receive reads the form as it comes, because the file is too large for the memory. The file is last.
-func receive(r *http.Request, f format, dir string) (string, source.Options, error) {
-	o := source.Options{MapSystems: map[string]string{}}
+// receive reads the form as it comes, because the files are too large for the memory. The files are last:
+// first those that a release builds on, and then the release.
+func receive(r *http.Request, f format, dir string) (file string, with []string, o source.Options, err error) {
+	o.MapSystems = map[string]string{}
 	form, err := r.MultipartReader()
 	if err != nil {
-		return "", o, problem("The form was not sent as it should be.")
+		return "", nil, o, problem("The form was not sent as it should be.")
 	}
 	given := url.Values{}
 	for {
 		part, err := form.NextPart()
 		if err == io.EOF {
-			return "", o, problem("Choose a file.")
+			return "", nil, o, problem("Choose a file.")
 		}
 		if err != nil {
-			return "", o, err
+			return "", nil, o, err
 		}
-		if part.FormName() != "file" {
+		name := part.FormName()
+		if name != "file" && name != "with" {
 			b, err := io.ReadAll(io.LimitReader(part, maxField+1))
 			if err != nil {
-				return "", o, err
+				return "", nil, o, err
 			}
 			if len(b) > maxField || !utf8.Valid(b) {
-				return "", o, problem("A field is too long.")
+				return "", nil, o, problem("A field is too long.")
 			}
-			given.Add(part.FormName(), strings.TrimSpace(string(b)))
+			given.Add(name, strings.TrimSpace(string(b)))
 			continue
 		}
 		if given.Get("rights") != "yes" {
-			return "", o, problem("Read the terms of the publisher, and confirm that you may use the file.")
+			return "", nil, o, problem("Read the terms of the publisher, and confirm that you may use the file.")
+		}
+		if name == "with" {
+			if part.FileName() == "" {
+				continue // nothing was chosen
+			}
+			if f.Name != "snomed" || len(with) >= 9 {
+				return "", nil, o, problem("These are too many files.")
+			}
+			path, err := save(part, filepath.Join(dir, strconv.Itoa(len(with))))
+			if err != nil {
+				return "", nil, o, err
+			}
+			with = append(with, path)
+			continue
 		}
 		for _, one := range f.Fields {
 			v := given.Get(one.Name)
 			if v == "" {
 				if one.Need {
-					return "", o, problem("This is needed: " + one.Label + ".")
+					return "", nil, o, problem("This is needed: " + one.Label + ".")
 				}
 				continue
 			}
 			if err := one.set(&o, v); err != nil {
-				return "", o, problem("Please correct this: " + err.Error() + ".")
+				return "", nil, o, problem("Please correct this: " + err.Error() + ".")
 			}
 		}
-		name := part.FileName()
-		if name == "" {
-			return "", o, problem("Choose a file.")
-		}
-		if len(name) > 200 || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsFunc(name, unicode.IsControl) || !utf8.ValidString(name) {
-			return "", o, problem("Give the file a simpler name.")
-		}
-		path := filepath.Join(dir, name)
-		out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return "", o, problem("Give the file a simpler name.")
-		}
-		n, err := io.Copy(out, part)
-		if e := out.Close(); err == nil {
-			err = e
-		}
-		if err == nil && n == 0 {
-			err = problem("The file is empty.")
-		}
-		return path, o, err
+		file, err = save(part, filepath.Join(dir, "release"))
+		return file, with, o, err
 	}
+}
+
+// save saves one file in a folder of its own.
+func save(part *multipart.Part, dir string) (string, error) {
+	name := part.FileName()
+	if name == "" {
+		return "", problem("Choose a file.")
+	}
+	if len(name) > 200 || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsFunc(name, unicode.IsControl) || !utf8.ValidString(name) {
+		return "", problem("Give the file a simpler name.")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", problem("Give the file a simpler name.")
+	}
+	n, err := io.Copy(out, part)
+	if e := out.Close(); err == nil {
+		err = e
+	}
+	if err == nil && n == 0 {
+		err = problem("The file is empty.")
+	}
+	return path, err
 }

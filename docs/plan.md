@@ -11,8 +11,8 @@
 
 8. **Done: codes of SNOMED CT that are made of several codes**, checked with the rules of the release. Listing them, and those of ICD-11, are not supported yet.
 9. **Done: `$closure`**, which lets another program keep its own table of what is under what.
-10. **Done: syndication.** `feed` lists the releases that a publisher offers, and loads one. Not on the admin page yet.
-11. **Done: SNOMED CT extensions**, loaded together with the edition that they build on. Not on the admin page yet.
+10. **Done: syndication.** `feed` lists the releases that a publisher offers, and loads one, also on the admin page.
+11. **Done: SNOMED CT extensions**, loaded together with the edition that they build on.
 
 Later: R5 and XML.
 

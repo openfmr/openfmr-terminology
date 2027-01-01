@@ -10,7 +10,7 @@
 <body>
 <header>
 <a class="name" href="/">OpenFMR <b>Terminology</b></a>
-{{if .Who}}<nav><a href="/">Code systems</a><a href="/load">Load</a><a href="/search">Search</a></nav>
+{{if .Who}}<nav><a href="/">Code systems</a><a href="/load">Load</a>{{if feed}}<a href="/feed">Publisher</a>{{end}}<a href="/search">Search</a></nav>
 <form method="post" action="/logout"><span>{{.Who}}</span> <button class="quiet">Log out</button></form>{{end}}
 </header>
 <main>
@@ -34,8 +34,14 @@
 
 {{define "home"}}{{template "top" .}}{{with .Body}}{{if .Said}}<p class="problem" role="alert">{{.Said}}</p>
 {{end}}{{with .Failed}}<p class="problem" role="alert">Load {{.ID}} of {{.File}} failed: {{.Error}}. Nothing was changed.</p>
-{{end}}{{if .Starting}}<p class="note" role="status">A file is arriving.</p>
-{{end}}{{range .Running}}<section class="note">
+{{end}}{{if .Starting}}{{if .Stage}}<section class="note">
+<h2>A release is arriving</h2>
+<p>{{.Stage}}{{if .Total}}, {{part .Done .Total}}%{{end}}</p>
+<progress max="100"{{if .Total}} value="{{part .Done .Total}}"{{end}} aria-label="How far the download is"></progress>
+<form method="post" action="/feed/stop"><button class="quiet">Stop</button></form>
+</section>
+{{else}}<p class="note" role="status">A file is arriving.</p>
+{{end}}{{end}}{{range .Running}}<section class="note">
 <h2>Load {{.ID}} is running</h2>
 <p>{{.File}}: {{if .Stage}}{{.Stage}}{{else}}starting{{end}}{{if .Total}}, {{part .Done .Total}}%{{end}}</p>
 <progress max="100"{{if .Total}} value="{{part .Done .Total}}"{{end}} aria-label="How far load {{.ID}} is"></progress>
@@ -76,7 +82,8 @@
 </section>
 {{end}}{{end}}{{template "end" .}}{{end}}
 
-{{define "choose"}}{{template "top" .}}<p>Which kind of release do you have?</p>
+{{define "choose"}}{{template "top" .}}{{if feed}}<p><a class="button" href="/feed">See what the publisher offers</a></p>
+{{end}}<p>Which kind of release do you have?</p>
 <ul class="choices">{{range formats}}<li><a href="/load/{{.Name}}"><b>{{.Title}}</b><br>{{.Give}}</a></li>
 {{end}}</ul>
 {{template "end" .}}{{end}}
@@ -88,10 +95,32 @@
 {{if .Help}}<small>{{.Help}}</small>
 {{end}}{{if eq .Name "maps"}}<textarea name="{{.Name}}" rows="3" maxlength="4000"></textarea>{{else}}<input name="{{.Name}}" maxlength="1000" autocomplete="off"{{if .Need}} required{{end}}>{{end}}</label>
 {{end}}{{end}}<label class="check"><input type="checkbox" name="rights" value="yes" required> <span>I have read the terms of the publisher, and I may use this file here. This is saved with my name, {{$who}}.</span></label>
-<label>File
+{{if eq .Name "snomed"}}<label><span>What an extension builds on <small>(can be empty)</small></span>
+<small>Usually the international edition, in exactly the version that the extension was made for. Several files are possible</small>
+<input type="file" name="with" accept="{{.Accept}}" multiple></label>
+{{end}}<label>{{if eq .Name "snomed"}}The edition or extension{{else}}File{{end}}
 <input type="file" name="file" accept="{{.Accept}}" required></label>
 <button>Load</button>
 <p><small>Leave this page open until the file has arrived. A large one can take some minutes. After that, the load goes on by itself. What is loaded now keeps working.</small></p>
+</form>
+{{end}}{{template "end" .}}{{end}}
+
+{{define "feed"}}{{template "top" .}}{{with .Body}}<p>{{if .Title}}{{.Title}}. {{end}}{{if .All}}These are all releases in the list. <a href="/feed">Show only the newest</a>{{else if .More}}These are the newest that can be loaded. {{.More}} more are old or can't be loaded. <a href="/feed?all=yes">Show all</a>{{end}}</p>
+{{if .Offers}}<div class="wide"><table>
+<thead><tr><th>Release</th><th>Builds on</th><th class="number">Size</th><th></th></tr></thead>
+<tbody>{{range .Offers}}<tr><td class="address">{{.Title}}<br><small>{{.Version}}</small>{{if .Kind}}<br><small>{{.Kind}}</small>{{end}}</td><td class="address">{{range .Needs}}<small>{{.}}</small><br>{{end}}</td><td class="number">{{size .Size}}</td><td>{{if .Loaded}}<b class="chosen">loaded</b>{{else if .Why}}<small>Can't be loaded: {{.Why}}</small>{{else}}<a href="/feed/release?version={{.Version}}">Load</a>{{end}}</td></tr>
+{{end}}</tbody></table></div>
+{{else}}<p>The list has nothing that can be loaded.</p>
+{{end}}{{end}}{{template "end" .}}{{end}}
+
+{{define "offer"}}{{template "top" .}}{{$who := .Who}}{{with .Body}}<p>{{if gt (len .) 1}}The first one builds on the others, so all of them are downloaded and loaded as one edition:{{else}}This is downloaded and loaded:{{end}}</p>
+<ul>{{range .}}<li class="address">{{.Title}}<br><small>{{.Version}}, {{size .Size}}{{if not .Checked}}. The list has no checksum for this file{{end}}</small>{{if .Rights}}<br><small>{{.Rights}}</small>{{end}}</li>
+{{end}}</ul>
+<form class="fields" method="post" action="/feed/release">
+<input type="hidden" name="version" value="{{(index . 0).Version}}">
+<label class="check"><input type="checkbox" name="rights" value="yes" required> <span>I have read the terms of the publisher, and I may use {{if gt (len .) 1}}these releases{{else}}this release{{end}} here. This is saved with my name, {{$who}}.</span></label>
+<button>Download and load</button>
+<p><small>This goes on by itself, also if you close the page. What is loaded now keeps working. <a href="/feed">Back to the list</a></small></p>
 </form>
 {{end}}{{template "end" .}}{{end}}
 
