@@ -667,14 +667,15 @@ func TestECLFromFiles(t *testing.T) {
 			t.Errorf("%s: %d %v", text, status, o)
 		}
 	}
-	// Each ^ inside another looks whether the reference sets have members, so the size must stop it. The
-	// only member of this one is itself.
+	// Each ^ inside another looks whether the reference sets have members, but only once. The only member
+	// of this one is itself.
 	if _, err := w.db.Exec(t.Context(), "INSERT INTO member SELECT load_id, id, id FROM concept WHERE load_id = $1 AND code = $2", load, c(5)); err != nil {
 		t.Fatal(err)
 	}
-	deep := func(n int) string { return strings.Repeat("^(", n) + c(5) + strings.Repeat(")", n) }
-	check(deep(3), c(5))
-	if status, o := ask(deep(16)); status != 422 || !strings.Contains(fmt.Sprint(o), "too large") {
+	deep := func(sign string, n int) string { return strings.Repeat(sign+"(", n) + c(5) + strings.Repeat(")", n) }
+	check(deep("^", 16), c(5))
+	check(deep("!!>", 3), c(5))
+	if status, o := ask(deep("!!>", 16)); status != 422 || !strings.Contains(fmt.Sprint(o), "too large") {
 		t.Errorf("a very expensive expression: %d %v", status, o)
 	}
 }

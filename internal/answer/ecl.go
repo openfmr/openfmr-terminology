@@ -40,11 +40,13 @@ type eclBuilder struct {
 	size *int // how many parts there are, also in questions of their own
 	// named has the concepts that were found for filters on names, as an argument.
 	named map[string]string
+	// full has the sets of reference sets that are known to have members, also in questions of their own.
+	full map[string]bool
 }
 
 // apart returns a builder for a question of its own, because an argument must be used where it is given.
 func (x *eclBuilder) apart() *eclBuilder {
-	return &eclBuilder{b: &builder{t: x.b.t}, v: x.v, ids: x.ids, size: x.size, named: map[string]string{}}
+	return &eclBuilder{b: &builder{t: x.b.t}, v: x.v, ids: x.ids, size: x.size, full: x.full, named: map[string]string{}}
 }
 
 func (b *builder) ecl(text string, v Version) (string, error) {
@@ -59,7 +61,7 @@ func (b *builder) ecl(text string, v Version) (string, error) {
 	if v.URL != snomed || v.Hierarchy != "is-a" {
 		return "", unsupported("ECL is only for SNOMED CT")
 	}
-	x := &eclBuilder{b: b, v: v, ids: map[string]int32{}, size: &b.parts, named: map[string]string{}}
+	x := &eclBuilder{b: b, v: v, ids: map[string]int32{}, size: &b.parts, full: map[string]bool{}, named: map[string]string{}}
 	codes := map[string]bool{}
 	collect(e, codes)
 	var list []string
@@ -234,6 +236,11 @@ func (x *eclBuilder) walk(e ecl.Walk, id string) (string, error) {
 // haveMembers makes sure that reference sets are loaded. One without members can also be one that is
 // not in the files, and then nobody can say who is not in it.
 func (x *eclBuilder) haveMembers(e ecl.Expr) error {
+	key := fmt.Sprintf("%#v", e)
+	if x.full[key] { // else ^ inside ^ would ask the same again and again
+		return nil
+	}
+	full := x.full
 	x = x.apart()
 	of, err := x.in(e, "c.id")
 	if err != nil {
@@ -254,6 +261,7 @@ func (x *eclBuilder) haveMembers(e ecl.Expr) error {
 	if err == nil && lacks {
 		err = notKnown("the ECL expression uses a reference set that has no members in the loaded release")
 	}
+	full[key] = err == nil
 	return err
 }
 
