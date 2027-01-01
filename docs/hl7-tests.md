@@ -36,7 +36,7 @@ This is on purpose, because a "no" here means that the code is certainly wrong:
 
 ## SNOMED CT
 
-The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, this server gave HL7's answer 110 times in the SNOMED CT tests: 61 lists, 41 times yes or no, and 8 times how two codes relate. In one more list there was one concept more, because it was added to the files after the tests were published. It refused 233 questions that HL7 has an answer for, most because of codes made of several codes and ECL that is not supported. 8 answers of `$lookup` were not compared.
+The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, this server gave HL7's answer 204 times in the SNOMED CT tests: 147 lists, 49 times yes or no, and 8 times how two codes relate. It never said yes where HL7 says no, or no where HL7 says yes. In one more list there was one concept more, because it was added to the files after the tests were published. It refused 139 questions that HL7 has an answer for, most because of codes made of several codes. 8 answers of `$lookup` were not compared.
 
 ## Run them
 

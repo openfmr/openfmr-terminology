@@ -2,7 +2,7 @@
 
 A terminology server for FHIR R4, in one Go program with PostgreSQL. It is meant to hold complete code systems, such as SNOMED CT, LOINC and ICD, and to answer questions about them.
 
-**It is new, and nobody has used it in earnest yet.** It loads code systems, says whether codes are right and what they mean, and searches in value sets. It understands the common part of ECL, the query language of SNOMED CT. It translates codes with maps between code systems. It has an admin page in the browser. See [what is next](docs/plan.md).
+**It is new, and nobody has used it in earnest yet.** It loads code systems, says whether codes are right and what they mean, and searches in value sets. It understands nearly all of ECL, the query language of SNOMED CT. It translates codes with maps between code systems. It has an admin page in the browser. See [what is next](docs/plan.md).
 
 It never says that a code is wrong unless it has all codes of that version and fully understood the question. Otherwise it says that nobody knows, and why.
 

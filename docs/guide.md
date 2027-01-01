@@ -162,13 +162,25 @@ curl -G http://127.0.0.1:8170/fhir/ValueSet/\$expand --data-urlencode 'url=http:
 | `AND` or `,`, `OR`, `MINUS` | Different ones need brackets |
 | `X: A = B, C != D` | Concepts in X with these relationships. `!=` asks for a value that is not in D |
 | `X: { A = B, C = D }` | Both in the same relationship group |
+| `X: [0..1] A = B`, `X: [1..*] { … }` | How many such relationships, or groups, a concept has |
+| `X: R A = B` | The other way round: concepts to which something in B leads |
+| `X . A` | What the concepts in X have as A |
+| `X: A >= #2.5`, `A = "text"`, `A = wild:"te*"`, `A = true` | Numbers, texts, and true or false. `#2.5` and `#2.50` are the same |
+| `!!> X`, `!!< X` | Concepts in X with no other one of X above them, or below them |
+| `X {{ C active = true, … }}` | Concepts with this status: `active`, `definitionStatus`, `definitionStatusId`, `moduleId`, `effectiveTime` |
+| `X {{ term = "hea att", … }}` | Concepts with a name that fits all of it: `term`, `language`, `type`, `typeId`, `dialectId`. Each word is the start of a word of the name. With `wild:`, `*` stands for anything |
+| `X {{ + HISTORY }}` | Also the old concepts of which something in X took the place. `HISTORY-MIN`, `-MOD` and `-MAX`, or your own reference sets: `HISTORY (…)` |
+| `descendantOf X`, `memberOf X`, … | The long form, with words |
 | `\|name\|` and `/* comment */` | Read but not checked |
 
-- **Refused by name, with `422`:** cardinality (`[0..1]`), reverse and dotted attributes, numbers and text, filters and history (`{{ … }}`), top and bottom, `^R`, `|Is a|` as an attribute, and the long form with words such as `descendantOf`.
+- **Refused by name, with `422`:** filters on the members of a reference set (`{{ M … }}`), on names that are no longer active, and on the date, module or number of a name; `dialect` with a short name such as `en-us`; `^R`, `^ [fields]`, `R` inside a group, and `|Is a|` as an attribute.
+- Codes of other systems, such as `LOINC#…`, are refused as not valid.
+- `effectiveTime` and history need a release that was loaded with a version of this server that keeps them. For older loads, the answer says to load it again.
 - A concept or reference set that is not in the loaded version is also refused. The answer would be a guess.
 - `*` includes concepts that are no longer active. Add `activeOnly=true` to leave them out.
 - `*` as an attribute means every attribute, but not `|Is a|`.
-- A relationship outside of a group (group 0) counts as a group of its own, as SNOMED International's editorial guide says.
+- A relationship outside of a group (group 0) counts as a group of its own, as SNOMED International's editorial guide says, but only if the group asks for it. So `X: { [0..0] A = B }` needs a real group without such an A.
+- A filter on names may look at 100,000 names one by one. Above that, the answer is `422`.
 
 ## Search
 

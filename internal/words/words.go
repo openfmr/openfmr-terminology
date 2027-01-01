@@ -20,12 +20,17 @@ const (
 var plain = strings.NewReplacer("ł", "l", "ø", "o", "đ", "d", "ð", "d", "ı", "i", "æ", "ae", "œ", "oe", "þ", "th", "'", "", "’", "", "ʼ", "")
 
 // Split returns the words of a text, each one once, in order.
-func Split(text string) []string {
+func Split(text string) []string { return split(text, maxWords) }
+
+// All is like Split, but also returns the last words of a very long text, which are not searched.
+func All(text string) []string { return split(text, len(text)) }
+
+func split(text string, most int) []string {
 	text = plain.Replace(cases.Fold().String(norm.NFKD.String(text)))
 	var all []string
 	var one []rune
 	end := func() {
-		if len(one) > 0 && len(all) < maxWords {
+		if len(one) > 0 && len(all) < most {
 			if w := string(one[:min(len(one), maxWord)]); !slices.Contains(all, w) {
 				all = append(all, w)
 			}

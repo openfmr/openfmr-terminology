@@ -290,7 +290,7 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	unnamed := 0
-	err = eachLine(s, concepts, []string{"id", "active", "moduleId", "definitionStatusId"}, func(r row) error {
+	err = eachLine(s, concepts, []string{"id", "effectiveTime", "active", "moduleId", "definitionStatusId"}, func(r row) error {
 		code := strings.Clone(r.get("id"))
 		if _, err := sctid(code); err != nil {
 			return err
@@ -306,6 +306,9 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 			return err
 		}
 		if err := out.Property(code, Property{"moduleId", "code", strings.Clone(r.get("moduleId"))}); err != nil {
+			return err
+		}
+		if err := out.Property(code, Property{"effectiveTime", "string", strings.Clone(r.get("effectiveTime"))}); err != nil {
 			return err
 		}
 		sufficient := strconv.FormatBool(r.get("definitionStatusId") != primitive)
@@ -414,6 +417,13 @@ func SNOMED(s *archive.Set, o Options, out Out) error {
 			}
 			if err := maps.row(r); err != nil {
 				return err
+			}
+			// What took the place of an old concept, and the like.
+			if r.has("targetComponentId") {
+				p := Property{strings.Clone(r.get("refsetId")), "code", strings.Clone(r.get("targetComponentId"))}
+				if err := out.Property(strings.Clone(r.get("referencedComponentId")), p); err != nil {
+					return err
+				}
 			}
 			return out.Member(strings.Clone(r.get("refsetId")), strings.Clone(r.get("referencedComponentId")))
 		})

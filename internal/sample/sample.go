@@ -165,6 +165,10 @@ func (s SNOMED) Write(dir string) (err error) {
 		relate(ID(4, "10"), isA, ID(99_999_999, "10"), 0)
 	}
 	if s.Maps {
+		concept(History, 1, "Made-up history", "metadata")
+		relate(History, isA, root, 0)
+		relate(SameAs, isA, History, 0)
+		relate(WasA, isA, History, 0)
 		if err := s.maps(dir, refset, func(code string) { concept(code, 1, "Made-up map "+code, "metadata") }); err != nil {
 			return err
 		}
@@ -173,10 +177,11 @@ func (s SNOMED) Write(dir string) (err error) {
 	return nil
 }
 
-// The reference sets of the maps. The first two are what SNOMED CT itself uses for old concepts.
+// The reference sets of the maps. The first is above the next two, which are what SNOMED CT itself uses for old concepts.
 const (
-	SameAs = "900000000000527005"
-	WasA   = "900000000000528000"
+	History = "900000000000522004"
+	SameAs  = "900000000000527005"
+	WasA    = "900000000000528000"
 )
 
 // MapTo, MapFrom and MapRules are made-up maps.
