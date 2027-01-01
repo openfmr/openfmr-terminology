@@ -2,7 +2,7 @@
 
 A terminology server for FHIR R4, in one Go program with PostgreSQL. It is meant to hold complete code systems, such as SNOMED CT, LOINC and ICD, and to answer questions about them.
 
-**It is new, and nobody has used it in earnest yet.** It loads code systems, also straight from a publisher's list of releases, says whether codes are right and what they mean, and searches in value sets. It understands nearly all of ECL, the query language of SNOMED CT, and codes of SNOMED CT that are made of several codes. It translates codes with maps between code systems, and tells other programs which of their codes is under which. It has an admin page in the browser. See [what is next](docs/plan.md).
+**It is new, and nobody has used it in earnest yet.** It loads code systems, also straight from a publisher's list of releases, says whether codes are right and what they mean, and searches in value sets. It understands nearly all of ECL, the query language of SNOMED CT, and codes of SNOMED CT that are made of several codes. It translates codes with maps between code systems, and tells other programs which of their codes is under which. Questions and answers can be JSON or XML. It has an admin page in the browser. See [what is next](docs/plan.md).
 
 It never says that a code is wrong unless it has all codes of that version and fully understood the question. Otherwise it says that nobody knows, and why.
 
@@ -40,7 +40,7 @@ Or do all this in the browser, at `http://127.0.0.1:8180`. The test login lets e
 bin/openfmr-terminology admin -test-login
 ```
 
-**[The guide](docs/guide.md)** says how to connect the OpenFMR engine, what is answered, and what is not.
+**[The guide](docs/guide.md)** says how to connect the OpenFMR engine, what is answered, and what is not. [Speed, memory and disk](docs/measure.md) has measurements that you can repeat.
 
 While a load runs, `loads` in another terminal shows how far it is, and `stop` with its number stops it.
 
