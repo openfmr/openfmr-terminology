@@ -52,6 +52,26 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 		return err
 	}
 	seen, found := map[string]bool{}, 0
+	one := func(base string, b []byte) error {
+		var head head
+		if len(b) > 0 && json.Unmarshal(b, &head) != nil {
+			return errors.New("a resource in it is not valid")
+		}
+		switch head.ResourceType {
+		case "CodeSystem", "ValueSet", "ConceptMap":
+		default:
+			return nil
+		}
+		found++
+		if head.URL == "" {
+			out.Note("%s has no url, so nobody could ask for it, and it was left out", base)
+			return nil
+		}
+		if err := head.read(b, seen, out); err != nil {
+			return fmt.Errorf("%s: %w", base, err)
+		}
+		return nil
+	}
 	err := s.Each(func(name string, size int64, r io.Reader) error {
 		base := path.Base(name)
 		folder := path.Dir(name)
@@ -72,20 +92,22 @@ func FHIR(s *archive.Set, o Options, out Out) error {
 		if err := json.Unmarshal(b, &head); err != nil {
 			return wrap(errors.New("it is not valid JSON"))
 		}
-		switch head.ResourceType {
-		case "CodeSystem", "ValueSet", "ConceptMap":
-		default:
+		if head.ResourceType == "Bundle" {
+			var bundle struct {
+				ModifierExtension []json.RawMessage
+				Entry             []struct{ Resource json.RawMessage }
+			}
+			if json.Unmarshal(b, &bundle) != nil || len(bundle.ModifierExtension) > 0 {
+				return wrap(errors.New("it is not a Bundle that can be understood"))
+			}
+			for _, e := range bundle.Entry {
+				if err := one(base, e.Resource); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
-		found++
-		if head.URL == "" {
-			out.Note("%s has no url, so nobody could ask for it, and it was left out", base)
-			return nil
-		}
-		if err := head.read(b, seen, out); err != nil {
-			return wrap(err)
-		}
-		return nil
+		return one(base, b)
 	})
 	if err == nil && found == 0 {
 		err = errors.New("it has no CodeSystem, ValueSet or ConceptMap")

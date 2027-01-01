@@ -29,6 +29,7 @@ const usage = `Usage: openfmr-terminology COMMAND
 
   migrate                     create the tables, or bring them up to date
   load FORMAT [options] FILE  load a release; FORMAT is snomed, loinc, icd11, icd10, csv or fhir
+  feed URL                    list the releases that a publisher offers, or load one
   loads                       list the loads, and how far they are
   stop LOAD                   stop a load that is running
   list                        list the code systems that are loaded
@@ -43,6 +44,7 @@ const usage = `Usage: openfmr-terminology COMMAND
 
 OPENFMR_TERMINOLOGY_DATABASE_URL has the address of the database.
 OPENFMR_TERMINOLOGY_READ_TOKEN has the token that serve asks for, if it is set.
+OPENFMR_TERMINOLOGY_FEED_USER and …_FEED_PASSWORD are for feed, if the publisher needs them.
 "openfmr-terminology load FORMAT -h" lists the options.
 `
 
@@ -69,6 +71,8 @@ func run(ctx context.Context, args []string, out, progress io.Writer) error {
 	switch {
 	case name == "load":
 		return loadCommand(ctx, args, out, progress)
+	case name == "feed":
+		return feedCommand(ctx, args, out, progress)
 	case name == "serve":
 		return serve(ctx, args, out, progress)
 	case name == "admin":
@@ -202,12 +206,8 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 	if strings.TrimSpace(by) == "" {
 		return errors.New("many code systems need a licence. Read the terms of the publisher, and then confirm with -rights-confirmed-by \"Your name\" that you may use it. The name and time are saved")
 	}
-	set, err := archive.Open(f.Arg(0))
-	if err != nil {
-		return err
-	}
-	defer set.Close()
 	if parents != "" {
+		var err error
 		if o.CSV.Parents, err = archive.Open(parents); err != nil {
 			return err
 		}
@@ -218,9 +218,20 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 		return err
 	}
 	defer db.Close()
+	_, err = loadFile(ctx, db, f.Arg(0), format, filepath.Base(f.Arg(0)), strings.TrimSpace(by), o, out, progress)
+	return err
+}
+
+// loadFile loads a release. name is what the list of loads calls it.
+func loadFile(ctx context.Context, db *pgxpool.Pool, file, format, name, by string, o source.Options, out, progress io.Writer) ([]load.Version, error) {
+	set, err := archive.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer set.Close()
 	start, last := time.Now(), ""
 	r, err := load.Run(ctx, db, set, load.Options{
-		Format: format, File: filepath.Base(f.Arg(0)), ConfirmedBy: strings.TrimSpace(by), Source: o,
+		Format: format, File: name, ConfirmedBy: by, Source: o,
 		Progress: func(p load.Progress) {
 			line := fmt.Sprintf("load %d: %s%s", p.Load, p.Stage, percent(p.Done, p.Total))
 			if p.Stage != "" && line != last {
@@ -230,7 +241,7 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, v := range r.Versions {
 		fmt.Fprintf(out, "%s %s: %d codes\n", v.URL, v.Version, v.Concepts)
@@ -239,7 +250,7 @@ func loadCommand(ctx context.Context, args []string, out, progress io.Writer) er
 		fmt.Fprintln(out, "Note:", n)
 	}
 	fmt.Fprintf(out, "Load %d is done after %s. %d pairs say what is under what.\n", r.Load, time.Since(start).Round(100*time.Millisecond), r.Pairs)
-	return nil
+	return r.Versions, nil
 }
 
 func percent(done, total int64) string {

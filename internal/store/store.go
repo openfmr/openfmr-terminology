@@ -54,6 +54,21 @@ func Loads(ctx context.Context, db *pgxpool.Pool) ([]Load, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Load])
 }
 
+// Loaded has the versions that are loaded, and the names of their files. A release from a publisher's
+// list has its version as the name.
+func Loaded(ctx context.Context, db *pgxpool.Pool) (map[string]bool, error) {
+	rows, err := db.Query(ctx, "SELECT version FROM version UNION SELECT file FROM load WHERE state = 'done'")
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	all := map[string]bool{}
+	for _, v := range list {
+		all[v] = true
+	}
+	return all, err
+}
+
 // Closure is a table that another program keeps with $closure.
 type Closure struct {
 	Name    string

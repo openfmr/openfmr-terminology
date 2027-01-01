@@ -48,6 +48,29 @@ openfmr-terminology admin
 - After 8 hours, or when the program restarts, everyone logs in again. Someone whom you take off the list stays in until the program restarts, and it must restart to read the list.
 - Loading a table with a second file for its hierarchy, or only some lines of it, works only with the command.
 
+## Releases from a publisher's list
+
+SNOMED International and several national centres have a list of their releases, in the Atom Syndication Format. Anyone may read the list; the files need an account there, and often a licence.
+
+```sh
+openfmr-terminology feed https://mlds.ihtsdotools.org/api/feed
+```
+
+shows the newest release of each item, and which are loaded. `-all` shows everything, and why something can't be loaded. Then load a release by its version, or the newest one by its item, which is the version without the date:
+
+```sh
+export OPENFMR_TERMINOLOGY_FEED_USER=... OPENFMR_TERMINOLOGY_FEED_PASSWORD=...
+openfmr-terminology feed -load http://snomed.info/sct/900000000000207008 -rights-confirmed-by "Your name" https://mlds.ihtsdotools.org/api/feed
+```
+
+- **If it is loaded already, nothing is downloaded.** So a timer can run this every day. The new version answers as described in [which version answers](#which-version-answers). Whoever is named confirms the right to use every release that is loaded this way.
+- If the publisher gives tokens instead, set `OPENFMR_TERMINOLOGY_FEED_TOKEN_URL` too. The user and password are then the client and its secret.
+- The user, password and token only go to the address of the list and to the token address, and only with HTTPS. If a file is somewhere else, it is asked for without them.
+- **The file must match the checksum in the list**, or it is not loaded. If the list has none, the command says so.
+- **SNOMED CT extensions:** `builds on` means that the release may need another one. Only complete editions can be loaded, with the international content and the national content together.
+- What can be loaded: SNOMED CT with Snapshot files, and packages, Bundles and resources that the list says are for FHIR R4.
+- The download needs space in the temporary folder (`TMPDIR`), up to 8 GB, and is removed afterwards.
+
 ## Connect the OpenFMR engine
 
 ```sh
