@@ -2,34 +2,37 @@
 
 HL7 has [tests for terminology servers](https://hl7.org/fhir/uv/tx-ecosystem/testcases.html). They send made-up code systems and value sets along with each question, and compare the whole answer with the one they expect.
 
-**This server does not pass them yet: 151 of the 1,080 general tests pass** (tests 1.12.0, runner 7.0.11). Most of the others fail because this server refuses the question, or says the same in another form. So we also compared only what the answers say: yes or no, and which codes are listed.
+**This server does not pass them yet: 169 of the 1,080 general tests pass** (tests 1.12.0, runner 7.0.11). Most of the others fail because this server refuses the question, or says the same in another form. So we also compared only what the answers say: yes or no, and which codes are listed.
 
 | General tests | |
 |---|---|
-| Both say the same | 465 |
-| This server says yes, HL7 says no | 31 |
+| Both say the same | 576 |
+| This server says yes, HL7 says no | 51 |
 | This server says no, HL7 says yes | 0 |
-| This server refuses, HL7 has an answer | 430 |
-| Both refuse | 139 |
-| Other answers, not compared | 15 |
+| This server refuses, HL7 has an answer | 281 |
+| A search finds more here | 2 |
+| Both refuse | 137 |
+| Other answers, not compared, mostly of `$lookup` | 33 |
 
-## Where this server says yes and HL7 says no
+## Where the answers differ
 
-Both are on purpose, because a "no" here means that the code is certainly wrong:
+This is on purpose, because a "no" here means that the code is certainly wrong:
 
-- **A wrong `display`** (25 tests). It can be right in a translation that is not loaded. The answer is yes, with a `message` if no loaded name fits. Send `lenient-display-validation=false` for a no.
+- **A wrong `display`** (45 tests), also one in another language than asked for. It can be right in a translation that is not loaded. The answer is yes, with a `message` if no loaded name fits. The language can only be chosen with `displayLanguage`, not with a header or in the value set. Send `lenient-display-validation=false` for a no.
 - **A `codeableConcept` with one right and one wrong code** (6 tests). FHIR R4 asks for one right code.
+- **A search** (2 tests) looks at the names in all languages, and not only in one.
 
 ## What is missing
 
-- Supplements of code systems. Most refusals are because of these.
+- Some parameters, and filters such as `regex`.
 - Value sets that have only a stored list of codes.
+- Codes that users define in a part that a code system reserves for them. Here these are "not known".
 - HL7 wants a "no" when a code system is not known. Here that is "not known".
 - The reasons in `issues`, with HL7's own codes, and `used-codesystem` in lists.
 
 ## SNOMED CT
 
-The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, all 82 questions that this server answered in the SNOMED CT tests got HL7's answer: 52 lists and 30 times yes or no. In one list there was one concept more, because it was added to the files after the tests were published. It refused 269 questions that HL7 has an answer for, most because of supplements, ECL that is not supported, and codes made of several codes.
+The tests have a small part of SNOMED CT, with 2,287 concepts, for testing only. All its concepts, names, relationships and reference sets were loaded as a separate calculation from the files finds them. With it loaded as complete, this server gave HL7's answer 110 times in the SNOMED CT tests: 61 lists, 41 times yes or no, and 8 times how two codes relate. In one more list there was one concept more, because it was added to the files after the tests were published. It refused 233 questions that HL7 has an answer for, most because of codes made of several codes and ECL that is not supported. 8 answers of `$lookup` were not compared.
 
 ## Run them
 

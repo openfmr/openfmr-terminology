@@ -102,7 +102,6 @@ func TestDefinitionsInTheQuestion(t *testing.T) {
 	for name, x := range map[string][2]string{
 		"another kind":   {"422 invalid", `{"resourceType":"Patient"}`},
 		"no address":     {"422 invalid", `{"resourceType":"CodeSystem","content":"complete"}`},
-		"supplement":     {"422 not-supported", `{"resourceType":"CodeSystem","url":"http://example.org/more","content":"supplement","supplements":"` + shapes + `"}`},
 		"other meaning":  {"422 invalid", shapeSystem("2", "", `{"code":"x","modifierExtension":[{"url":"http://example.org/not"}]}`)},
 		"a code twice":   {"422 invalid", shapeSystem("2", "", `{"code":"x"},{"code":"x"}`)},
 		"another round":  {"422 invalid", shapeSystem("1", "", `{"code":"x"}`)},

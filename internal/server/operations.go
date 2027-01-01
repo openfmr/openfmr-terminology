@@ -19,7 +19,7 @@ func parameters(list ...object) object {
 }
 
 // about makes the answer of $validate-code.
-func about(t *answer.Tx, r answer.Result, c coding, abstract, asked, strict bool) (object, error) {
+func about(t *answer.Tx, r answer.Result, c coding, abstract, asked, strict bool, languages []string) (object, error) {
 	message := r.Why
 	if r.Yes && r.Concept.Abstract && asked && !abstract {
 		r.Yes, message = false, "this code only groups others"
@@ -29,18 +29,25 @@ func about(t *answer.Tx, r answer.Result, c coding, abstract, asked, strict bool
 		if c.Display != "" {
 			// A wrong name does not make the code wrong, and it can be right in a translation that is not
 			// loaded. So this is said, but the result stays.
-			same, err := t.HasName(r, c.Display)
+			has, fits, err := t.HasName(r, c.Display, languages)
 			if err != nil {
 				return nil, err
 			}
-			if !same {
+			if !fits {
 				message = "the code is right, but the display is not one of its loaded names"
+				if has {
+					message = "the code is right, but the display is one of its names in another language"
+				}
 				list[0]["valueBoolean"] = !strict
 			}
 		}
 		list = append(list, object{"name": "code", "valueCode": r.Concept.Code}, object{"name": "system", "valueUri": r.Version.URL})
-		if r.Concept.Display != "" {
-			list = append(list, object{"name": "display", "valueString": r.Concept.Display})
+		display, err := t.Display(r, languages)
+		if err != nil {
+			return nil, err
+		}
+		if display != "" {
+			list = append(list, object{"name": "display", "valueString": display})
 		}
 		if r.Concept.Inactive {
 			list = append(list, object{"name": "inactive", "valueBoolean": true})
@@ -74,6 +81,13 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 		return nil, err
 	}
 	strict := said && !lenient
+	languages, err := p.languages()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.supplements(t); err != nil {
+		return nil, err
+	}
 	var no object
 	var doubt error
 	for _, c := range codes {
@@ -86,7 +100,7 @@ func oneOf(t *answer.Tx, p params, codes []coding, ask func(coding) (answer.Resu
 		if err != nil {
 			return nil, err
 		}
-		o, err := about(t, r, c, abstract, asked, strict)
+		o, err := about(t, r, c, abstract, asked, strict, languages)
 		if err != nil {
 			return nil, err
 		}
@@ -202,6 +216,9 @@ func expand(t *answer.Tx, p params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := p.supplements(t); err != nil {
+		return nil, err
+	}
 	page, err := t.Expand(answer.Expansion{URL: address, Version: version, Offset: offset, Count: count, ActiveOnly: active, Filter: filter, Languages: languages, Names: names})
 	if err != nil {
 		return nil, err
@@ -238,6 +255,9 @@ func expand(t *answer.Tx, p params) (any, error) {
 	for _, v := range page.Versions {
 		used = append(used, object{"name": "version", "valueUri": strings.TrimSuffix(v.URL+"|"+v.Version, "|")})
 	}
+	for _, s := range page.Supplements {
+		used = append(used, object{"name": "used-supplement", "valueUri": s})
+	}
 	x := object{"identifier": "urn:uuid:" + uuid(), "timestamp": time.Now().UTC().Format(time.RFC3339), "offset": offset}
 	if page.Total >= 0 {
 		x["total"] = page.Total
@@ -259,6 +279,15 @@ func expand(t *answer.Tx, p params) (any, error) {
 		o["title"] = page.Title
 	}
 	return o, nil
+}
+
+// supplements reads which supplements must be used.
+func (p params) supplements(t *answer.Tx) error {
+	p.used["useSupplement"] = true
+	if len(p.values["useSupplement"]) > 100 {
+		return bad("the parameter useSupplement is there too often")
+	}
+	return t.Use(p.values["useSupplement"])
 }
 
 func (p params) languages() ([]string, error) {
@@ -308,6 +337,9 @@ func lookup(t *answer.Tx, p params) (any, error) {
 	if c.System == "" {
 		return nil, bad("name the code system with system")
 	}
+	if err := p.supplements(t); err != nil {
+		return nil, err
+	}
 	d, err := t.Lookup(c.System, c.Version, c.Code, languages, p.values["property"])
 	if err != nil {
 		return nil, err
@@ -333,7 +365,13 @@ func lookup(t *answer.Tx, p params) (any, error) {
 		if v, ok := x["use"]; ok {
 			part = append(part, object{"name": "use", "valueCoding": v})
 		}
+		if n.Source != "" {
+			part = append(part, object{"name": "source", "valueCanonical": n.Source})
+		}
 		list = append(list, object{"name": "designation", "part": append(part, object{"name": "value", "valueString": n.Text})})
+	}
+	for _, s := range d.Supplements {
+		list = append(list, object{"name": "used-supplement", "valueCanonical": s})
 	}
 	var group []object
 	for i, x := range d.Properties {
@@ -551,7 +589,7 @@ func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("mode") == "terminology" {
 		write(w, 200, object{"resourceType": "TerminologyCapabilities", "status": "active", "date": date, "kind": "instance",
 			"software": software, "implementation": object{"description": "OpenFMR Terminology. Its limits: " + guide},
-			"expansion": object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}, {"name": "excludeNested"},
+			"expansion": object{"hierarchical": false, "paging": true, "incomplete": false, "parameter": []object{{"name": "url"}, {"name": "valueSetVersion"}, {"name": "count"}, {"name": "offset"}, {"name": "activeOnly"}, {"name": "filter"}, {"name": "displayLanguage"}, {"name": "includeDesignations"}, {"name": "excludeNested"}, {"name": "useSupplement"},
 				{"name": "system-version"}, {"name": "force-system-version"}, {"name": "check-system-version"}, {"name": "tx-resource"}, {"name": "valueSet"}}},
 			"validateCode": object{"translations": true}, "translation": object{"needsMap": false}})
 		return

@@ -47,8 +47,6 @@ func Read(ctx context.Context, list []json.RawMessage) (*load.Sent, error) {
 		return s, err
 	case errors.Is(err, load.ErrLarge):
 		return nil, &Problem{422, "too-costly", "a code system that came with the question is too large: " + err.Error()}
-	case errors.Is(err, source.ErrSupplement):
-		return nil, unsupported(err.Error())
 	}
 	return nil, &Problem{422, "invalid", "a definition that came with the question can't be used: " + err.Error()}
 }
@@ -90,14 +88,15 @@ func (t *Tx) sentVersions(url string, list []Version) []Version {
 		return list
 	}
 	for _, s := range t.sent.Versions {
-		if s.URL != url {
+		if s.URL != url && s.Supplements != url {
 			continue
 		}
-		list = slices.DeleteFunc(list, func(v Version) bool { return v.Version == s.Version })
+		list = slices.DeleteFunc(list, func(v Version) bool { return v.URL == s.URL && v.Version == s.Version })
 		list = append(list, Version{
 			ID: s.ID, LoadID: load.SentID, URL: s.URL, Version: s.Version, Title: s.Title, Language: s.Language,
 			Content: s.Content, Hierarchy: s.Hierarchy, Notice: s.Notice, Unsure: s.Unsure, Properties: s.Properties,
 			CaseSensitive: s.CaseSensitive, Concepts: int32(s.Concepts), Searchable: true, Mapped: true, Meanings: s.Meanings,
+			Supplements: s.Supplements, SupplementsVersion: s.SupplementsVersion, Global: s.Global,
 		})
 	}
 	return list

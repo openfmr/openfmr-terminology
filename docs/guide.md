@@ -70,7 +70,8 @@ export OPENFMR_TERMINOLOGY_TOKEN='...'   # the same as OPENFMR_TERMINOLOGY_READ_
 | `ValueSet/$expand` | `url`, `valueSetVersion`, `filter`, `count`, `offset`, `activeOnly`, `displayLanguage`, `includeDesignations`, `excludeNested` (lists are always flat) |
 | `ConceptMap/$translate` | `url`, `conceptMapVersion`, `system`, `version`, `code`, `coding`, `codeableConcept`, `source`, `target`, `targetsystem`, `reverse` |
 | All of these | `tx-resource`, `system-version`, `force-system-version`, `check-system-version` |
-| Both `$validate-code` | `lenient-display-validation` |
+| Both `$validate-code` | `lenient-display-validation`, `displayLanguage` |
+| `$lookup`, `$expand` and both `$validate-code` | `useSupplement` |
 | `CodeSystem`, `ValueSet`, `ConceptMap` | `url`, `version`, `_id`, `_elements`, `_count`, `_offset` |
 
 With `GET`, or `POST` and a `Parameters` resource. Only JSON. **Any other parameter is refused**, because ignoring it could make the answer wrong.
@@ -82,7 +83,7 @@ A question can bring its own code systems, value sets and maps, each in a parame
 - **They are only for this question.** Nothing is saved.
 - They replace a loaded one with the same address and version. What they use can be loaded or sent.
 - A whole request can have 1 MB. A code system that is too deep for an answer in time is refused with `too-costly`.
-- Supplements are refused.
+- [Supplements](#supplements) can be sent too.
 
 ## "Wrong" and "not known"
 
@@ -100,7 +101,7 @@ A question can bring its own code systems, value sets and maps, each in a parame
 | | It would take more than 3.5 seconds |
 
 - A code that is no longer active is right, with `inactive`. But it is under no other code, so it is not in value sets such as "everything under this code".
-- A wrong `display` does not make a code wrong. The answer then has a `message`. With `lenient-display-validation=false`, it makes the result `false`.
+- A wrong `display` does not make a code wrong. The answer then has a `message`. This is also said if the name is in another language than `displayLanguage`. With `lenient-display-validation=false`, it makes the result `false`.
 - Of a `codeableConcept`, one right code is enough.
 - A code that only groups others is right, unless you send `abstract=false`.
 
@@ -187,7 +188,22 @@ curl 'http://127.0.0.1:8170/fhir/ValueSet/$expand?url=http://snomed.info/sct?fhi
 
 ## Languages
 
-`displayLanguage` chooses the language of `display` in `$lookup` and `$expand`, such as `es` or `es-MX, es, en`. Codes without a name in it keep their usual display. For SNOMED CT it can also be a language reference set, such as `en-x-sctlang-90000000-00005080-04`.
+`displayLanguage` chooses the language of `display` in `$lookup`, `$expand` and `$validate-code`, such as `es` or `es-MX, es, en`. Codes without a name in it keep their usual display. For SNOMED CT it can also be a language reference set, such as `en-x-sctlang-90000000-00005080-04`.
+
+## Supplements
+
+A supplement is a FHIR `CodeSystem` that only adds names and properties to the codes of another one, such as a translation. Load it like any FHIR file, or send it in `tx-resource`.
+
+- **It is used if** it is marked as global (`codesystem-supplement-global`), a question names it in `useSupplement`, or the value set needs it (`valueset-supplement`). One that is for another version of the code system is not used.
+- Its names count as right names, can be searched, and are shown with `displayLanguage`. In the same language, the code system's own name comes first.
+- Value sets can filter on its properties.
+- **It never decides** which codes exist, which are active, or what is under what. A code that only a supplement has is "not known".
+- If a supplement that is asked for is not there, there is no answer.
+- `$lookup` and `$expand` say in `used-supplement` which ones they used.
+
+Supplements in packages that were loaded before this was possible were left out. Load these packages again.
+
+Some code systems leave codes for their users to define (`codesystem-reservedCodeSpace`). Such a code is "not known" too, unless the code system lists it. Packages that were loaded before must be loaded again for this.
 
 ## Maps
 

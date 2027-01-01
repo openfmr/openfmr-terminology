@@ -7,8 +7,8 @@
 5. **Done: `$translate`**, with ConceptMaps, simple SNOMED CT maps, and what SNOMED CT says about old concepts.
 6. **Done: an admin page** with uploads and a login, [a guide](guide.md), and [a program that measures](measure.md) speed, memory and disk.
 
-7. **Started: [the HL7 terminology tests](hl7-tests.md).** Definitions in the question work.
+7. **Started: [the HL7 terminology tests](hl7-tests.md).** Definitions in the question and supplements work.
 
-Later: supplements of code systems, answers in the form that the HL7 tests want, full ECL, codes made of several codes, `$closure`, syndication, R5 and XML.
+Later: answers in the form that the HL7 tests want, full ECL, codes made of several codes, `$closure`, syndication, R5 and XML.
 
 Not planned: authoring, description logic, a general FHIR server, and hosting anyone's code systems.

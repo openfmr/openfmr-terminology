@@ -396,9 +396,9 @@ func (l *loader) publish() error {
 			return ErrStopped
 		}
 		for _, v := range l.versions {
-			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, meanings, searchable, mapped)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, true, true)`,
-				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...), v.Meanings)
+			_, err := tx.Exec(l.ctx, `INSERT INTO version (id, load_id, url, version, title, language, content, hierarchy, unsure, case_sensitive, notice, concepts, properties, meanings, supplements, supplements_version, global, searchable, mapped)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, true)`,
+				v.id, l.id, v.URL, v.Version, v.Title, v.Language, v.Content, v.Hierarchy, append([]string{}, v.Unsure...), v.CaseSensitive, v.Notice, v.concepts, append([]string{}, slices.Sorted(maps.Keys(v.has))...), v.Meanings, v.Supplements, v.SupplementsVersion, v.Global)
 			var e *pgconn.PgError
 			if errors.As(err, &e) && e.Code == "23505" {
 				return already(v.System)
@@ -538,7 +538,7 @@ func (l *loader) Note(format string, args ...any) {
 }
 
 func (l *loader) System(s source.System) (bool, error) {
-	for _, x := range []string{s.URL, s.Version, s.Title, s.Language, s.Hierarchy, s.Notice} {
+	for _, x := range []string{s.URL, s.Version, s.Title, s.Language, s.Hierarchy, s.Notice, s.Supplements, s.SupplementsVersion} {
 		if !utf8.ValidString(x) || slices.Contains([]byte(x), 0) {
 			return false, errors.New("the description of the code system has characters that are not valid")
 		}

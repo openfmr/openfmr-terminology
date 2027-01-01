@@ -42,6 +42,8 @@ type Tx struct {
 	ctx   context.Context
 	tx    pgx.Tx
 	known map[string][]Version // by URL
+	added map[string][]Version // the supplements with this URL, or of the code system with it
+	use   []Version            // supplements that someone asked for
 	sets  map[string][]*set
 	sent  *load.Sent // what came with the question, or nil
 	// Choice says which versions this question is about.
@@ -61,7 +63,7 @@ func In(ctx context.Context, db *pgxpool.Pool, sent *load.Sent, fn func(*Tx) err
 		if _, err := tx.Exec(ctx, "LOCK TABLE ONLY concept IN ACCESS SHARE MODE"); err != nil {
 			return err
 		}
-		return fn(&Tx{ctx: ctx, tx: tx, known: map[string][]Version{}, sets: map[string][]*set{}, sent: sent})
+		return fn(&Tx{ctx: ctx, tx: tx, known: map[string][]Version{}, added: map[string][]Version{}, sets: map[string][]*set{}, sent: sent})
 	})
 }
 
@@ -76,16 +78,19 @@ type Version struct {
 	Searchable, Mapped            bool
 	// Meanings says which properties mean status, inactive or deprecated, by their name.
 	Meanings map[string]string
+	// Supplements is the code system that this one only adds to, or "". See supplement.go.
+	Supplements, SupplementsVersion string
+	Global                          bool
 }
 
-const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable, mapped, meanings"
+const versionColumns = "id, load_id, url, version, title, language, content, hierarchy, notice, unsure, properties, case_sensitive, concepts, searchable, mapped, meanings, supplements, supplements_version, global"
 
-// Versions returns the loaded versions of one code system, or of all with "".
+// Versions returns the loaded versions of one code system, or of all with "". It leaves out supplements.
 func (t *Tx) Versions(url string) ([]Version, error) {
 	if list, ok := t.known[url]; ok {
 		return list, nil
 	}
-	rows, err := t.query("SELECT "+versionColumns+" FROM version WHERE $1 = '' OR url = $1 ORDER BY url, version, id", url)
+	rows, err := t.query("SELECT "+versionColumns+" FROM version WHERE $1 = '' OR url = $1 OR supplements = $1 ORDER BY url, version, id", url)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +101,12 @@ func (t *Tx) Versions(url string) ([]Version, error) {
 	if url != "" {
 		list = t.sentVersions(url, list)
 	}
+	for _, v := range list {
+		if v.Content == "supplement" {
+			t.added[url] = append(t.added[url], v)
+		}
+	}
+	list = slices.DeleteFunc(list, func(v Version) bool { return v.Content == "supplement" })
 	t.known[url] = list
 	return list, nil
 }
@@ -120,6 +131,9 @@ func (t *Tx) choose(url, named string) (Version, error) {
 		return Version{}, err
 	}
 	if len(list) == 0 {
+		if slices.ContainsFunc(t.added[url], func(v Version) bool { return v.URL == url }) {
+			return Version{}, unsupported("this is a supplement, which only adds to another code system; ask about that one")
+		}
 		return Version{}, missing("this code system is not loaded")
 	}
 	if named == "" {
@@ -280,6 +294,11 @@ func (t *Tx) lookup(v Version, named bool, code string) (*Concept, error) {
 			return nil, notKnown("the code was not found, but the files of the publisher don't list all codes of this kind")
 		}
 	}
+	if extra, err := t.inSupplement(v, code); err != nil {
+		return nil, err
+	} else if extra {
+		return nil, notKnown("the code system does not have this code, but a supplement of it does")
+	}
 	if !named {
 		list, err := t.Versions(v.URL)
 		if err != nil {
@@ -313,6 +332,9 @@ func (t *Tx) Exists(url, version, code string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if _, err := t.supplements(v); err != nil {
+		return Result{}, err
+	}
 	c, err := t.lookup(v, version != "", code)
 	if err != nil {
 		return Result{}, err
@@ -323,18 +345,36 @@ func (t *Tx) Exists(url, version, code string) (Result, error) {
 	return Result{Yes: true, Concept: c, Version: v}, nil
 }
 
-// HasName reports whether a text is a name of a code, in any language.
-func (t *Tx) HasName(r Result, text string) (bool, error) {
+// HasName reports whether a text is a name of a code, and whether it is one in one of these languages.
+// Without languages, or if nothing says which language a name is in, it is.
+func (t *Tx) HasName(r Result, text string, languages []string) (has, fits bool, err error) {
 	same := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
-	if same(text) == same(r.Concept.Display) {
-		return true, nil
+	check := func(name, language string) {
+		if same(text) == same(name) {
+			has = true
+			fits = fits || len(languages) == 0 || language == "" || slices.ContainsFunc(languages, func(want string) bool {
+				want, _, _ = strings.Cut(want, "-x-sctlang-")
+				return sameLanguage(language, want)
+			})
+		}
 	}
-	rows, err := t.query(fmt.Sprintf("SELECT value FROM name_l%d WHERE load_id = $1 AND concept = $2", r.Version.LoadID), r.Version.LoadID, r.Concept.ID)
-	if err != nil {
-		return false, err
+	if check(r.Concept.Display, r.Version.Language); fits {
+		return
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	return slices.ContainsFunc(names, func(n string) bool { return same(n) == same(text) }), err
+	names, err := t.names(r.Version, []int32{r.Concept.ID})
+	for _, n := range names[r.Concept.ID] {
+		check(n.Text, n.Language)
+	}
+	return has, fits, err
+}
+
+// Display returns what a code is called in the first of the languages that there is a name in.
+func (t *Tx) Display(r Result, languages []string) (string, error) {
+	if len(languages) == 0 {
+		return r.Concept.Display, nil
+	}
+	names, err := t.names(r.Version, []int32{r.Concept.ID})
+	return display(r.Version, r.Concept.Display, names[r.Concept.ID], languages), err
 }
 
 // Subsumes answers how a relates to b: equivalent, subsumes, subsumed-by or not-subsumed.

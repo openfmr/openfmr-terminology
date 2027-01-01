@@ -23,11 +23,12 @@ type Name struct {
 	Concept              int32
 	Language, Kind, Text string
 	Preferred            []string
+	Source               string // the supplement that it is from, or ""
 }
 
-// names returns the texts of codes from one load.
-func (t *Tx) names(load int32, concepts []int32) (map[int32][]Name, error) {
-	rows, err := t.query(fmt.Sprintf("SELECT concept, language, kind, value, coalesce(preferred, '{}') FROM name_l%d WHERE load_id = $1 AND concept = ANY($2) ORDER BY concept, language, kind, value", load), load, concepts)
+// names returns the texts of codes, also those from supplements.
+func (t *Tx) names(v Version, concepts []int32) (map[int32][]Name, error) {
+	rows, err := t.query(fmt.Sprintf("SELECT concept, language, kind, value, coalesce(preferred, '{}'), '' FROM name_l%d WHERE load_id = $1 AND concept = ANY($2) ORDER BY concept, language, kind, value", v.LoadID), v.LoadID, concepts)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,10 @@ func (t *Tx) names(load int32, concepts []int32) (map[int32][]Name, error) {
 	for _, n := range list {
 		all[n.Concept] = append(all[n.Concept], n)
 	}
-	return all, err
+	if err != nil {
+		return nil, err
+	}
+	return all, t.addedNames(v, concepts, all)
 }
 
 var languageTag = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$`)
@@ -66,9 +70,9 @@ func sameLanguage(have, want string) bool {
 }
 
 // display chooses the text to show in the first language that there is one for. If there is none, it is
-// the usual display.
+// the usual display. In the same language, a supplement comes after the code system itself.
 func display(v Version, usual string, names []Name, languages []string) string {
-	rank := func(n Name) int {
+	kind := func(n Name) int {
 		switch n.Kind {
 		case "definition", snomedDefinition, "inclusion", "consumer":
 			return 0
@@ -83,6 +87,13 @@ func display(v Version, usual string, names []Name, languages []string) string {
 			return 1
 		}
 		return 3
+	}
+	rank := func(n Name) int {
+		if k := kind(n); k > 0 && n.Source == "" {
+			return k + 10
+		} else {
+			return k
+		}
 	}
 	for _, want := range languages {
 		// A SNOMED CT language reference set, as in en-x-sctlang-90000000-00005080-04.
@@ -121,12 +132,18 @@ type Details struct {
 	Display    string
 	Names      []Name
 	Properties []Property
+	// Supplements are the addresses of those that were used.
+	Supplements []string
 }
 
 // Lookup finds what is known about a code. Without wanted, it leaves out the codes one step below,
 // because there can be many.
 func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Details, error) {
 	v, err := t.resolve(url, version)
+	if err != nil {
+		return Details{}, err
+	}
+	supplements, err := t.supplements(v)
 	if err != nil {
 		return Details{}, err
 	}
@@ -140,16 +157,19 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 	attribute := func(p string) bool { return v.URL == snomed && strings.Trim(p, "0123456789") == "" }
 	for _, p := range wanted {
 		if !slices.Contains([]string{"name", "system", "version", "display", "designation", "definition", "inactive", "parent", "child"}, p) &&
-			!slices.Contains(v.Properties, p) && !attribute(p) {
+			!slices.Contains(v.Properties, p) && !attribute(p) && !slices.ContainsFunc(supplements, func(s Version) bool { return slices.Contains(s.Properties, p) }) {
 			return Details{}, unsupported("this code system has no property with one of these names")
 		}
 	}
 	want := func(p string) bool { return len(wanted) == 0 && p != "child" || slices.Contains(wanted, p) }
-	all, err := t.names(v.LoadID, []int32{c.ID})
+	all, err := t.names(v, []int32{c.ID})
 	if err != nil {
 		return Details{}, err
 	}
 	d := Details{Concept: *c, Version: v, Display: display(v, c.Display, all[c.ID], languages)}
+	for _, s := range supplements {
+		d.Supplements = append(d.Supplements, s.address())
+	}
 	if want("designation") || want("definition") {
 		for _, n := range all[c.ID] {
 			isDefinition := n.Kind == "definition" || n.Kind == snomedDefinition
@@ -179,6 +199,15 @@ func (t *Tx) Lookup(url, version, code string, languages, wanted []string) (Deta
 	// inactive, parent and child come from where they are used, so that they agree with other answers.
 	if err := add("SELECT code, kind, value, '', 0 FROM property_lLOAD WHERE load_id = $1 AND concept = $2 AND code NOT IN ('inactive', 'parent', 'child') ORDER BY code, value", v.LoadID, c.ID); err != nil {
 		return Details{}, err
+	}
+	for _, s := range supplements {
+		own := slices.Clone(d.Properties)
+		if err := add(fmt.Sprintf(`SELECT p.code, p.kind, p.value, '', 0 FROM concept_lLOAD c JOIN concept_l%[1]d s ON %[2]s JOIN property_l%[1]d p ON p.concept = s.id
+			WHERE c.id = $1 AND p.code NOT IN ('inactive', 'parent', 'child') ORDER BY p.code, p.value`, s.LoadID, sameCode(v, s)), c.ID); err != nil {
+			return Details{}, err
+		}
+		added := slices.DeleteFunc(d.Properties[len(own):], func(p Property) bool { return slices.Contains(own, p) })
+		d.Properties = append(own, added...)
 	}
 	if want("parent") {
 		if err := add("SELECT 'parent', 'code', c.code, c.display, 0 FROM parent_lLOAD p JOIN concept_lLOAD c ON c.load_id = $1 AND c.id = p.parent WHERE p.load_id = $1 AND p.child = $2 ORDER BY c.code", v.LoadID, c.ID); err != nil {

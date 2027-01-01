@@ -35,6 +35,10 @@ type System struct {
 	Meanings map[string]string
 	// Notice is what the files themselves say about the rights to them.
 	Notice string
+	// Supplements is the code system that this one only adds to, if Content is "supplement", and
+	// SupplementsVersion its version, or "" for all. Global says to use it also if nobody asks for it.
+	Supplements, SupplementsVersion string
+	Global                          bool
 	// CaseSensitive is nil if the publisher does not say.
 	CaseSensitive *bool
 }

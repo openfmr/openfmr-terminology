@@ -29,6 +29,8 @@ type set struct {
 		}
 	}
 
+	Extension []struct{ URL, ValueCanonical string }
+
 	implicit bool // its address says what is in it
 	modified bool // by an extension that is not known
 }
@@ -578,25 +580,48 @@ func (b *builder) filter(f filter, v Version) (string, error) {
 		}
 	}
 	switch {
-	case concept, !slices.Contains(v.Properties, f.Property):
+	case concept:
 		return "", no
 	case v.URL == loinc && strings.Contains(","+strings.ToUpper(f.Value), ",LP"):
 		return "", unsupported("the value set names a LOINC part by its code, which is not supported yet")
 	}
-	has := fmt.Sprintf("EXISTS (SELECT FROM property_l%d p WHERE p.concept = c.id AND p.code = %s", v.LoadID, b.arg(f.Property))
+	var from []string // where the property can be: in the code system, and in supplements
+	property := b.arg(f.Property)
+	if slices.Contains(v.Properties, f.Property) {
+		from = append(from, fmt.Sprintf("SELECT FROM property_l%d p WHERE p.concept = c.id AND p.code = %s", v.LoadID, property))
+	}
+	supplements, err := b.t.supplements(v)
+	if err != nil {
+		return "", err
+	}
+	for _, s := range supplements {
+		if slices.Contains(s.Properties, f.Property) {
+			from = append(from, fmt.Sprintf("SELECT FROM concept_l%[1]d s JOIN property_l%[1]d p ON p.concept = s.id WHERE %[2]s AND p.code = %[3]s", s.LoadID, sameCode(v, s), property))
+		}
+	}
+	if len(from) == 0 {
+		return "", no
+	}
+	has := func(what string) string {
+		var any []string
+		for _, one := range from {
+			any = append(any, "EXISTS ("+one+what+")")
+		}
+		return "(" + strings.Join(any, " OR ") + ")"
+	}
 	switch f.Op {
 	case "=":
-		return has + " AND p.value = " + b.arg(f.Value) + ")", nil
+		return has(" AND p.value = " + b.arg(f.Value)), nil
 	case "in":
-		return has + " AND p.value = ANY(" + b.arg(listed(f.Value)) + "))", nil
+		return has(" AND p.value = ANY(" + b.arg(listed(f.Value)) + ")"), nil
 	case "not-in":
-		return "NOT " + has + " AND p.value = ANY(" + b.arg(listed(f.Value)) + "))", nil
+		return "NOT " + has(" AND p.value = ANY("+b.arg(listed(f.Value))+")"), nil
 	case "exists":
 		switch f.Value {
 		case "true":
-			return has + ")", nil
+			return has(""), nil
 		case "false":
-			return "NOT " + has + ")", nil
+			return "NOT " + has(""), nil
 		}
 	}
 	return "", no
@@ -684,6 +709,9 @@ func (t *Tx) Member(url, version, system, systemVersion, code string) (Result, e
 
 func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) {
 	b := &builder{t: t}
+	if err := b.useOf(s, map[*set]bool{}); err != nil {
+		return Result{}, err
+	}
 	sources, err := b.sources(s, system, nil)
 	if err != nil {
 		return Result{}, err
@@ -707,6 +735,9 @@ func (t *Tx) member(s *set, system, systemVersion, code string) (Result, error) 
 				doubt = notKnown("the value set uses another version of the code system than the one that was named")
 				continue
 			}
+		}
+		if _, err := t.supplements(v); err != nil {
+			return Result{}, err
 		}
 		c, err := t.lookup(v, from.named || systemVersion != "", code)
 		var p *Problem
@@ -760,6 +791,7 @@ type Page struct {
 	Total               int // -1 if counting took too long
 	Codes               []Listed
 	Versions            []Version
+	Supplements         []string // the addresses of those that were used
 	// Open says that there can be codes that the publisher's files don't list.
 	Open bool
 }
@@ -810,6 +842,9 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		s = list[0]
 	}
 	b := &builder{t: t}
+	if err := b.useOf(s, map[*set]bool{}); err != nil {
+		return Page{}, err
+	}
 	sources, err := b.sources(s, "", nil)
 	if err != nil {
 		return Page{}, err
@@ -830,6 +865,18 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 		if v.Content != "complete" {
 			return Page{}, notKnown("not all codes of a code system that the value set uses are loaded, so they can't be listed")
 		}
+		supplements, err := t.supplements(v)
+		if err != nil {
+			return Page{}, err
+		}
+		for _, s := range supplements {
+			if !slices.Contains(page.Supplements, s.address()) {
+				page.Supplements = append(page.Supplements, s.address())
+			}
+		}
+		if err := t.knowsAll(x); err != nil {
+			return Page{}, err
+		}
 		condition, err := b.set(s, v, nil)
 		if err != nil {
 			return Page{}, err
@@ -845,7 +892,7 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 			if !v.Searchable {
 				return Page{}, notKnown("a code system that the value set uses was loaded before this server could search; load it again")
 			}
-			if found, short, err = b.search(v, words.Query(typed), strings.TrimSpace(e.Filter)); err != nil {
+			if found, short, err = b.search(v, supplements, words.Query(typed), strings.TrimSpace(e.Filter)); err != nil {
 				return Page{}, err
 			}
 			length = "m.length"
@@ -922,6 +969,33 @@ func (t *Tx) Expand(e Expansion) (Page, error) {
 	return page, err
 }
 
+// knowsAll checks the codes that a value set names one by one. One that may exist although it is not in
+// the version would be missing from the list without a word.
+func (t *Tx) knowsAll(x *origin) error {
+	if len(x.listed) == 0 || len(x.version.Unsure) == 0 && len(t.added[x.version.URL]) == 0 {
+		return nil
+	}
+	rows, err := t.query(fmt.Sprintf("SELECT l.one FROM unnest($1::text[]) l(one) WHERE NOT EXISTS (SELECT FROM concept_l%d c WHERE c.version_id = $2 AND lower(c.code) = lower(l.one)) LIMIT 200", x.version.LoadID), x.listed, x.version.ID)
+	if err != nil {
+		return err
+	}
+	absent, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, code := range absent {
+		_, err := t.lookup(x.version, true, code)
+		var p *Problem
+		if errors.As(err, &p) {
+			return notKnown("the value set lists a code of which nobody can say whether it exists, so its codes can't be listed")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Common is from how many names on a word counts as common.
 var Common = 200_000
 
@@ -930,30 +1004,52 @@ var Part = 1
 
 // search returns the join that finds names. Its m.length is the length of the shortest name that matches.
 // For a common word, there is a second join that looks only at short names.
-func (b *builder) search(v Version, query, typed string) (all, short string, err error) {
-	var common bool
-	err = b.t.row(fmt.Sprintf("SELECT count(*) >= $2 FROM (SELECT FROM search_l%d WHERE words @@ $1::text::tsquery LIMIT $2) x", v.LoadID), query, Common).Scan(&common)
-	if err != nil {
-		return "", "", err
+func (b *builder) search(v Version, supplements []Version, query, typed string) (all, short string, err error) {
+	var common []Version // where the word is common; what comes with a question is small
+	for _, x := range append([]Version{v}, supplements...) {
+		var many bool
+		err = b.t.row(fmt.Sprintf("SELECT count(*) >= $2 FROM (SELECT FROM search_l%d WHERE words @@ $1::text::tsquery LIMIT $2) x", x.LoadID), query, Common).Scan(&many)
+		if err != nil {
+			return "", "", err
+		}
+		if many && x.LoadID != load.SentID {
+			common = append(common, x)
+		}
 	}
 	q, code := b.arg(query)+"::text::tsquery", b.arg(typed)+"::text" // someone can also type a code
 	names := func(only string) string {
+		more := ""
+		for _, s := range supplements {
+			more += fmt.Sprintf(`
+		UNION ALL SELECT c.id, length FROM search_l%[1]d n JOIN concept_l%[1]d s ON s.id = n.concept JOIN concept_l%[2]d c ON c.version_id = %[3]d AND %[4]s WHERE words @@ %[5]s%[6]s`,
+				s.LoadID, v.LoadID, v.ID, sameCode(v, s), q, only)
+		}
 		return fmt.Sprintf(` JOIN (SELECT concept, min(length) AS length FROM (
 		SELECT concept, length FROM search_l%[1]d WHERE words @@ %[3]s%[5]s
-		UNION ALL SELECT id, 0 FROM concept_l%[1]d WHERE version_id = %[2]d AND code = %[4]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code, only)
+		UNION ALL SELECT id, 0 FROM concept_l%[1]d WHERE version_id = %[2]d AND code = %[4]s%[6]s) y GROUP BY concept) m ON m.concept = c.id`, v.LoadID, v.ID, q, code, only, more)
 	}
-	if common && v.LoadID != load.SentID { // what comes with a question is small
+	if len(common) > 0 {
 		// Look at the names of each code of the value set. Collecting all names with a common word first
 		// takes seconds, even if the value set is small. OFFSET 0 keeps PostgreSQL from doing it twice.
-		all = fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE (SELECT min(s.length) FROM search_l%[1]d s
-			WHERE s.concept = c.id AND s.words @@ %[2]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code)
-		// How long the shortest names are, from a part of the table. A bad guess only costs time.
-		var length *int32
-		if err := b.t.row(fmt.Sprintf("SELECT percentile_disc(0.02) WITHIN GROUP (ORDER BY length) FROM search_l%d TABLESAMPLE SYSTEM (%d)", v.LoadID, Part)).Scan(&length); err != nil {
-			return "", "", err
+		more := ""
+		for _, s := range supplements {
+			more += fmt.Sprintf(", (SELECT min(n.length) FROM concept_l%[1]d s JOIN search_l%[1]d n ON n.concept = s.id WHERE %[2]s AND n.words @@ %[3]s)", s.LoadID, sameCode(v, s), q)
 		}
-		if length != nil {
-			short = names(fmt.Sprintf(" AND length <= %d", *length))
+		all = fmt.Sprintf(` JOIN LATERAL (SELECT CASE WHEN c.code = %[3]s THEN 0 ELSE least((SELECT min(s.length) FROM search_l%[1]d s
+			WHERE s.concept = c.id AND s.words @@ %[2]s)%[4]s) END AS length OFFSET 0) m ON m.length IS NOT NULL`, v.LoadID, q, code, more)
+		// How long the shortest names are, from a part of the table. A bad guess only costs time.
+		longest := int32(0)
+		for _, x := range common {
+			var length *int32
+			if err := b.t.row(fmt.Sprintf("SELECT percentile_disc(0.02) WITHIN GROUP (ORDER BY length) FROM search_l%d TABLESAMPLE SYSTEM (%d)", x.LoadID, Part)).Scan(&length); err != nil {
+				return "", "", err
+			}
+			if length != nil && (longest == 0 || *length < longest) {
+				longest = *length
+			}
+		}
+		if longest > 0 {
+			short = names(fmt.Sprintf(" AND length <= %d", longest))
 		}
 		return all, short, nil
 	}
@@ -978,7 +1074,7 @@ func (t *Tx) describe(page *Page, sources []*origin, e Expansion) error {
 		}
 		names := map[int32][]Name{}
 		if e.Names || len(e.Languages) > 0 {
-			if names, err = t.names(from.version.LoadID, ids); err != nil {
+			if names, err = t.names(from.version, ids); err != nil {
 				return err
 			}
 		}

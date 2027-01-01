@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -33,9 +34,15 @@ type fhirConcept struct {
 
 type codeSystem struct {
 	URL, Version, Name, Title, Language, Copyright, Content, HierarchyMeaning string
-	CaseSensitive                                                             *bool
-	Property                                                                  []struct{ Code, URI, Type string }
-	Concept                                                                   []fhirConcept
+	Supplements                                                               string
+	Extension                                                                 []struct {
+		URL          string
+		ValueBoolean bool
+		Extension    []struct{ URL, ValueString string }
+	}
+	CaseSensitive *bool
+	Property      []struct{ Code, URI, Type string }
+	Concept       []fhirConcept
 }
 
 // FHIR reads the code systems, value sets and maps of a FHIR package, or of single JSON files.
@@ -113,9 +120,6 @@ func Modified(b []byte) bool {
 	return has(all)
 }
 
-// ErrSupplement says that definitions have a supplement where it can't be left out.
-var ErrSupplement = errors.New("supplements of code systems are not supported yet")
-
 type head struct{ ResourceType, URL, Version string }
 
 // read reads one resource. seen has those that were read before.
@@ -130,9 +134,6 @@ func (h head) read(b []byte, seen map[string]bool, out Out) error {
 		var c codeSystem
 		if err := json.Unmarshal(b, &c); err != nil {
 			return errors.New("it is not a valid CodeSystem")
-		}
-		if c.Content == "supplement" && !out.LeavesOut() {
-			return ErrSupplement
 		}
 		if Modified(b) {
 			if !out.LeavesOut() {
@@ -178,12 +179,39 @@ func Resources(list []json.RawMessage, out Out) error {
 	return nil
 }
 
+// reserved returns the starts of codes that users can define themselves. They are right, although the code
+// system does not list them. If the start is not clear, it is "", which is the start of every code.
+func (c *codeSystem) reserved() []string {
+	var starts []string
+	for _, x := range c.Extension {
+		if x.URL != "http://hl7.org/fhir/StructureDefinition/codesystem-reservedCodeSpace" {
+			continue
+		}
+		start := ""
+		for _, part := range x.Extension {
+			if part.URL != "reservedCodeSpace" {
+				continue
+			}
+			if pattern, err := regexp.Compile(strings.TrimPrefix(part.ValueString, "^")); err == nil {
+				start, _ = pattern.LiteralPrefix()
+			}
+		}
+		starts = append(starts, start)
+	}
+	return starts
+}
+
 func (c *codeSystem) write(out Out) error {
 	switch c.Content {
 	case "complete", "fragment", "example", "not-present":
 	case "supplement":
-		out.Note("%s only adds to another code system, which is not supported yet, and was left out", c.URL)
-		return nil
+		if c.Supplements == "" {
+			if !out.LeavesOut() {
+				return errors.New("it is a supplement and does not say of what")
+			}
+			out.Note("%s is a supplement and does not say of what, and was left out", c.URL)
+			return nil
+		}
 	default:
 		return errors.New("its content is not one that FHIR knows")
 	}
@@ -207,7 +235,15 @@ func (c *codeSystem) write(out Out) error {
 			meanings[p.Code] = name
 		}
 	}
-	use, err := out.System(System{URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Properties: defined, Meanings: meanings, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
+	of, ofVersion, _ := strings.Cut(c.Supplements, "|")
+	global := false
+	for _, x := range c.Extension {
+		global = global || x.URL == "http://hl7.org/fhir/StructureDefinition/codesystem-supplement-global" && x.ValueBoolean
+	}
+	if c.Content != "supplement" {
+		of, ofVersion, global = "", "", false
+	}
+	use, err := out.System(System{Unsure: c.reserved(), Supplements: of, SupplementsVersion: ofVersion, Global: global, URL: c.URL, Version: c.Version, Title: title, Language: c.Language, Content: c.Content, Hierarchy: hierarchy, Properties: defined, Meanings: meanings, Notice: c.Copyright, CaseSensitive: c.CaseSensitive})
 	if err != nil || !use {
 		return err
 	}
@@ -287,6 +323,9 @@ func (c *codeSystem) write(out Out) error {
 	}
 	if err := walk(c.Concept, ""); err != nil {
 		return err
+	}
+	if c.Content == "supplement" {
+		return nil // only the code system itself says what is under what
 	}
 	if hierarchy != "is-a" && len(pairs) > 0 {
 		out.Note("%s: its hierarchy means %.20q, not is-a, so whether a code is under another is answered with \"not known\"", c.URL, hierarchy)
